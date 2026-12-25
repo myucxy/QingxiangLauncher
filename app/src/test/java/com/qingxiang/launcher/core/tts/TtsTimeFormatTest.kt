@@ -32,4 +32,12 @@ class TtsTimeFormatTest {
             TtsManager.formatCurrentTimeAnnouncement(evening)
         )
     }
+
+    @Test
+    fun `normalizes short Chinese phrases with terminal punctuation for neural TTS stability`() {
+        assertEquals("", TtsManager.normalizeForSpeech("   "))
+        assertEquals("正在为您打开微信。", TtsManager.normalizeForSpeech("正在为您打开微信"))
+        assertEquals("正在为您打开微信。", TtsManager.normalizeForSpeech("正在为您打开微信。"))
+        assertEquals("大儿子打来电话了！", TtsManager.normalizeForSpeech("  大儿子打来电话了！ "))
+    }
 }

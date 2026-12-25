@@ -204,7 +204,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (app.phoneDialer.placeCall(contact.phoneNumber)) {
                     if (tts.masterEnabled && tts.speakOnTap) {
-                        app.ttsManager.speakImmediate("正在给${contact.displayName}${action.label}", tts.speechRate)
+                        app.ttsManager.speakImmediate("正在为您给${contact.displayName}拨打电话，请稍候。", tts.speechRate)
                     }
                 } else {
                     val err = "拨号失败，请检查电话权限"
@@ -225,7 +225,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val ruleConfig = WeChatRuleConfig.fromJsonOrDefault(current.guard.customWeChatRuleJson)
                 if (service.startWeChatCall(contact, action, ruleConfig)) {
                     if (tts.masterEnabled && tts.speakOnTap) {
-                        app.ttsManager.speakImmediate("正在给${contact.displayName}${action.label}", tts.speechRate)
+                        app.ttsManager.speakImmediate("正在为您给${contact.displayName}拨打${action.label}，请稍候。", tts.speechRate)
                     }
                 }
             }
@@ -245,7 +245,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val tts = settings.value?.tts
         if (app.installedAppScanner.launchApp(appEntity.packageName)) {
             if (tts != null && tts.masterEnabled && tts.speakOnTap) {
-                app.ttsManager.speakImmediate("打开${appEntity.displayLabel}", tts.speechRate)
+                app.ttsManager.speakImmediate("正在为您打开${appEntity.displayLabel}。", tts.speechRate)
             }
         } else {
             emitMessage("无法打开 ${appEntity.displayLabel}，应用可能已被卸载或冻结")

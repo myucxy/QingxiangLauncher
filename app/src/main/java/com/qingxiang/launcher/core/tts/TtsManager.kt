@@ -138,7 +138,8 @@ class TtsManager(private val context: Context) {
         speechRate: Float = 0.9f,
         isIncomingCall: Boolean = false
     ) {
-        if (text.isBlank()) return
+        val normalized = normalizeForSpeech(text)
+        if (normalized.isEmpty()) return
         scope.launch {
             if (isIncomingCall && audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT) {
                 return@launch
@@ -157,7 +158,7 @@ class TtsManager(private val context: Context) {
                         if (isIncomingCall) AudioManager.STREAM_RING else AudioManager.STREAM_MUSIC
                     )
                 }
-                engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, "qx_${UUID.randomUUID()}")
+                engine.speak(normalized, TextToSpeech.QUEUE_FLUSH, params, "qx_${UUID.randomUUID()}")
             }
         }
     }
@@ -172,7 +173,8 @@ class TtsManager(private val context: Context) {
         pauseAfterUtteranceMs: Long = 1_400L,
         maxRepeats: Int = 8
     ) {
-        if (text.isBlank()) return
+        val normalized = normalizeForSpeech(text)
+        if (normalized.isEmpty()) return
         scope.launch {
             if (audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT) {
                 return@launch
@@ -197,7 +199,7 @@ class TtsManager(private val context: Context) {
                             val uttId = "qx_call_${UUID.randomUUID()}_$index"
                             val done = CompletableDeferred<Unit>()
                             utteranceWaiters[uttId] = done
-                            val rc = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, uttId)
+                            val rc = engine.speak(normalized, TextToSpeech.QUEUE_FLUSH, params, uttId)
                             if (rc == TextToSpeech.SUCCESS) {
                                 withTimeoutOrNull(9_000L) { done.await() }
                             }
@@ -273,6 +275,19 @@ class TtsManager(private val context: Context) {
     }
 
     companion object {
+        private val ENDING_PUNCTUATION = setOf('。', '！', '？', '.', '!', '?', '；', ';')
+
+        /**
+         * Normalizes spoken text for neural TTS engines (e.g., Sherpa-ONNX Matcha/VITS):
+         * trims stray whitespace and guarantees terminal punctuation so short Chinese phrases
+         * have a clean prosodic end boundary and do not repeat/stutter syllables.
+         */
+        fun normalizeForSpeech(raw: String): String {
+            val cleaned = raw.trim().replace(Regex("\\s+"), " ")
+            if (cleaned.isEmpty()) return ""
+            return if (cleaned.last() in ENDING_PUNCTUATION) cleaned else "$cleaned。"
+        }
+
         private val LUNAR_MONTHS = arrayOf(
             "正月", "二月", "三月", "四月", "五月", "六月",
             "七月", "八月", "九月", "十月", "冬月", "腊月"

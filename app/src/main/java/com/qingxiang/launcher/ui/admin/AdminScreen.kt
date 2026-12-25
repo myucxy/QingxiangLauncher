@@ -1334,18 +1334,6 @@ private fun GuardAndHealthTab(
             }
         }
 
-        item(key = "manual_update_card") {
-            ManualUpdateCard(
-                updateState = manualUpdateState,
-                installedCertFingerprint = installedCertFingerprint,
-                onCheckManualUpdate = onCheckManualUpdate,
-                onDownloadManualUpdate = onDownloadManualUpdate,
-                onPickLocalApk = { localApkLauncher.launch(arrayOf("application/vnd.android.package-archive")) },
-                onInstallVerifiedUpdate = onInstallVerifiedUpdate,
-                onResetManualUpdate = onResetManualUpdate
-            )
-        }
-
         if (isLunarisAosp) {
             item(key = "lunaris_card") {
                 LunarisOptimizationCard(
@@ -1478,6 +1466,18 @@ private fun GuardAndHealthTab(
                     ) { Text("导入备份文件") }
                 }
             }
+        }
+
+        item(key = "manual_update_card") {
+            ManualUpdateCard(
+                updateState = manualUpdateState,
+                installedCertFingerprint = installedCertFingerprint,
+                onCheckManualUpdate = onCheckManualUpdate,
+                onDownloadManualUpdate = onDownloadManualUpdate,
+                onPickLocalApk = { localApkLauncher.launch(arrayOf("application/vnd.android.package-archive")) },
+                onInstallVerifiedUpdate = onInstallVerifiedUpdate,
+                onResetManualUpdate = onResetManualUpdate
+            )
         }
 
         item(key = "guard_bottom_spacer") { Spacer(modifier = Modifier.height(16.dp)) }
