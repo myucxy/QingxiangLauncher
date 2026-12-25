@@ -13,6 +13,9 @@ import com.qingxiang.launcher.core.accessibility.QingxiangAccessibilityService
 import com.qingxiang.launcher.core.accessibility.WeChatCallUiState
 import com.qingxiang.launcher.core.guard.GuardStatusSnapshot
 import com.qingxiang.launcher.core.guard.rules.GuardRuleEngine
+import com.qingxiang.launcher.core.rom.LunarisOptimizationOptions
+import com.qingxiang.launcher.core.rom.LunarisSystemBackup
+import com.qingxiang.launcher.core.rom.RomHelper
 import com.qingxiang.launcher.core.tts.NightDndPolicy
 import com.qingxiang.launcher.core.tts.TtsEngineStatus
 import com.qingxiang.launcher.core.tts.TtsManager
@@ -513,6 +516,99 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { ex ->
                 emitMessage(ex.message ?: "DNS 设置失败")
             }
+        }
+    }
+
+    fun applyLunarisSeniorOptimization(options: LunarisOptimizationOptions) {
+        viewModelScope.launch {
+            if (!RomHelper.isLunarisAosp(app)) {
+                emitMessage("当前系统不是 LunarisAOSP，已跳过专属优化")
+                return@launch
+            }
+            val currentGuard = settingsRepo.getCurrent().guard
+            val existingBackup = LunarisSystemBackup.fromJsonOrNull(currentGuard.lunarisBackupJson)
+            val isDpc = app.guardCoordinator.dpcController.isDeviceOwner()
+            val isRoot = app.guardCoordinator.rootController.isRootAvailable()
+
+            if (!isDpc && !isRoot) {
+                emitMessage("未检测到 Root 或 Device Owner，免 Root 手机可连电脑运行 scripts/optimize-lunaris-senior.ps1 一键优化")
+                return@launch
+            }
+
+            var dpcApplied = false
+            val msgs = mutableListOf<String>()
+            if (isDpc && options.dpcAntiLostLock) {
+                app.guardCoordinator.dpcController.applySeniorAntiLostLock(true)
+                    .onSuccess {
+                        dpcApplied = true
+                        msgs.add(it)
+                    }
+                    .onFailure { msgs.add("DPC 防失联锁失败: ${it.message}") }
+            }
+
+            if (isRoot) {
+                val whitelisted = db.whitelistAppDao().getAll().map { it.packageName }.toSet()
+                val candidates = installedApps.value.ifEmpty {
+                    app.installedAppScanner.loadLaunchableApps()
+                }.map { it.packageName }
+
+                app.lunarisSeniorOptimizer.applyRootOptimizations(
+                    options = options,
+                    existingBackup = existingBackup,
+                    privateDnsHost = currentGuard.rootPrivateDnsHost.ifBlank { "dns.adguard-dns.com" },
+                    candidatePackagesToSilence = candidates,
+                    whitelistedPackages = whitelisted,
+                    dpcAntiLostApplied = dpcApplied
+                ).onSuccess { res ->
+                    settingsRepo.updateGuardSettings { g ->
+                        g.copy(
+                            lunarisBackupJson = LunarisSystemBackup.toJson(res.backup),
+                            rootPrivateDnsEnabled = if (options.privateDnsAdBlock) true else g.rootPrivateDnsEnabled
+                        )
+                    }
+                    msgs.add(res.summary)
+                }.onFailure { ex ->
+                    msgs.add("Root 优化失败: ${ex.message}")
+                }
+            } else if (dpcApplied) {
+                val backup = (existingBackup ?: LunarisSystemBackup(appliedAtEpochMs = System.currentTimeMillis()))
+                    .copy(dpcAntiLostApplied = true)
+                settingsRepo.updateGuardSettings { g ->
+                    g.copy(lunarisBackupJson = LunarisSystemBackup.toJson(backup))
+                }
+            }
+
+            app.guardCoordinator.refreshStatus(probeRoot = isRoot)
+            emitMessage(msgs.joinToString("；"))
+        }
+    }
+
+    fun restoreLunarisOriginalSettings() {
+        viewModelScope.launch {
+            val currentGuard = settingsRepo.getCurrent().guard
+            val backup = LunarisSystemBackup.fromJsonOrNull(currentGuard.lunarisBackupJson)
+            if (backup == null) {
+                emitMessage("未找到可还原的 LunarisAOSP 原始设置快照")
+                return@launch
+            }
+
+            val msgs = mutableListOf<String>()
+            if (backup.dpcAntiLostApplied && app.guardCoordinator.dpcController.isDeviceOwner()) {
+                app.guardCoordinator.dpcController.applySeniorAntiLostLock(false)
+                    .onSuccess { msgs.add(it) }
+            }
+            if (app.guardCoordinator.rootController.isRootAvailable()) {
+                app.lunarisSeniorOptimizer.restoreFromBackup(backup)
+                    .onSuccess { msgs.add(it) }
+                    .onFailure { msgs.add("Root 还原失败: ${it.message}") }
+            }
+            settingsRepo.updateGuardSettings { g ->
+                g.copy(
+                    lunarisBackupJson = "",
+                    rootPrivateDnsEnabled = backup.privateDnsMode.equals("hostname", ignoreCase = true)
+                )
+            }
+            emitMessage(msgs.joinToString("；").ifBlank { "已清除优化记录" })
         }
     }
 

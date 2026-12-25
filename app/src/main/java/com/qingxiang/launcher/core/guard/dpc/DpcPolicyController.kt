@@ -78,6 +78,19 @@ class DpcPolicyController(private val context: Context) {
      * Safely restores ALL hidden packages and removes restrictions before clearing Device Owner,
      * preventing previously hidden system stores/browsers from staying permanently vanished.
      */
+    fun applySeniorAntiLostLock(enabled: Boolean): Result<String> {
+        if (!isDeviceOwner()) {
+            return Result.failure(IllegalStateException("未激活 Device Owner"))
+        }
+        return runCatching {
+            setRestriction(UserManager.DISALLOW_AIRPLANE_MODE, enabled)
+            setRestriction(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, enabled)
+            setRestriction(UserManager.DISALLOW_FACTORY_RESET, enabled)
+            if (enabled) "Device Owner 防失联锁（禁飞行模式/禁改流量/防恢复出厂）已开启"
+            else "已解除 Device Owner 防失联锁"
+        }
+    }
+
     fun clearDeviceOwnerForUninstall(trackedHiddenPackages: Set<String> = emptySet()): Result<String> {
         if (!isDeviceOwner()) {
             return Result.failure(IllegalStateException("当前未激活 Device Owner"))
@@ -94,6 +107,9 @@ class DpcPolicyController(private val context: Context) {
             }
             setMaintenanceInstallUnlocked(true)
             setRestriction(UserManager.DISALLOW_UNINSTALL_APPS, false)
+            setRestriction(UserManager.DISALLOW_AIRPLANE_MODE, false)
+            setRestriction(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, false)
+            setRestriction(UserManager.DISALLOW_FACTORY_RESET, false)
             runCatching { dpm.setUninstallBlocked(adminComponent, context.packageName, false) }
             runCatching { dpm.setUninstallBlocked(adminComponent, "com.tencent.mm", false) }
             @Suppress("DEPRECATION")

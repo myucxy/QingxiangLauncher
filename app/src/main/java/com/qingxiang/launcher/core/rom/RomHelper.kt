@@ -3,6 +3,7 @@ package com.qingxiang.launcher.core.rom
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -10,12 +11,12 @@ import android.provider.Settings
 
 enum class RomBrand(val displayName: String, val keepAliveTips: List<String>) {
     LUNARIS_AOSP(
-        displayName = "LunarisAOSP / 类原生 ROM (Android 15/16)",
+        displayName = "LunarisAOSP (Android 15/16)",
         keepAliveTips = listOf(
-            "建议切回【传统三键导航】，并在 Lunaris 定制设置中关闭 Edge Go 侧边手势与锁屏下拉快捷面板防误触",
+            "已检测到 LunarisAOSP，可使用上方专属【LunarisAOSP 一键适老化优化】自动切换三键导航、全局大字粗体、精简快捷开关与微信防休眠",
             "类原生自带 Google 语音引擎在国内离线可能无声，建议安装离线中文 TTS（如讯飞语记 / MultiTTS / Sherpa-ONNX）并在系统文字转语音中设为首选",
             "Android 15/16 若无障碍/通知开关变灰，点下方【允许受限制的设置】（Root 模式点一键保活可自动放行）",
-            "若激活 Device Owner，请先临时移除 Google 账号，激活完成后再重新登录；Root 模式下可直接冻结 Play 商店与 Chrome"
+            "若激活 Device Owner，请先临时移除 Google 账号，激活后再重新登录；Root 模式下可直接冻结 Play 商店与 Chrome"
         )
     ),
     XIAOMI(
@@ -54,35 +55,56 @@ enum class RomBrand(val displayName: String, val keepAliveTips: List<String>) {
 
 object RomHelper {
 
-    fun detectBrand(): RomBrand {
+    private val LUNARIS_SYSTEM_PROPS = listOf(
+        "ro.lunaris.version",
+        "ro.lunaris.build.version",
+        "ro.lunaris.display.version",
+        "ro.lunaris.maintainer",
+        "ro.lunaris.device",
+        "ro.lunaris.buildtype"
+    )
+
+    private val LUNARIS_SIGNATURE_PACKAGES = listOf(
+        "org.lunaris.settings",
+        "org.lunaris.monet",
+        "com.lunaris.singularity",
+        "io.lunaris.settings"
+    )
+
+    fun isLunarisAosp(context: Context? = null): Boolean {
+        return detectBrand(context) == RomBrand.LUNARIS_AOSP
+    }
+
+    fun detectBrand(context: Context? = null): RomBrand {
+        val hasLunarisPkg = context?.let { hasLunarisSignaturePackage(it) } ?: false
         return detectBrandFromProps(
             manufacturer = Build.MANUFACTURER.orEmpty(),
             brand = Build.BRAND.orEmpty(),
             display = Build.DISPLAY.orEmpty(),
             fingerprint = Build.FINGERPRINT.orEmpty(),
+            hasLunarisSystemPackage = hasLunarisPkg,
             propReader = ::readSystemProperty
         )
     }
 
+    /**
+     * Strictly distinguishes genuine LunarisAOSP from generic LineageOS/crDroid/OEM ROMs
+     * so LunarisAOSP-exclusive UI options ONLY appear on actual LunarisAOSP systems.
+     */
     internal fun detectBrandFromProps(
         manufacturer: String,
         brand: String,
         display: String,
         fingerprint: String,
+        hasLunarisSystemPackage: Boolean = false,
         propReader: (String) -> String = { "" }
     ): RomBrand {
-        val buildSignature = "$display $fingerprint".lowercase()
-        val hasLunarisOrAospProp = propReader("ro.lunaris.version").isNotBlank() ||
-            propReader("ro.lunaris.build.version").isNotBlank() ||
-            propReader("ro.lineage.version").isNotBlank() ||
-            propReader("ro.crdroid.version").isNotBlank()
+        val hasLunarisProp = LUNARIS_SYSTEM_PROPS.any { key -> propReader(key).isNotBlank() }
+        val modVersion = propReader("ro.modversion")
+        val buildDisplayId = propReader("ro.build.display.id")
+        val buildSignature = "$display $fingerprint $modVersion $buildDisplayId".lowercase()
 
-        if (hasLunarisOrAospProp ||
-            buildSignature.contains("lunaris") ||
-            buildSignature.contains("lineage") ||
-            buildSignature.contains("crdroid") ||
-            buildSignature.contains("evolution")
-        ) {
+        if (hasLunarisProp || hasLunarisSystemPackage || buildSignature.contains("lunaris")) {
             return RomBrand.LUNARIS_AOSP
         }
 
@@ -93,6 +115,23 @@ object RomHelper {
             hw.contains("vivo") || hw.contains("iqoo") -> RomBrand.VIVO_FAMILY
             else -> RomBrand.OTHER
         }
+    }
+
+    private fun hasLunarisSignaturePackage(context: Context): Boolean {
+        val pm = context.packageManager
+        for (pkg in LUNARIS_SIGNATURE_PACKAGES) {
+            val found = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(pkg, 0)
+                }
+                true
+            }.getOrDefault(false)
+            if (found) return true
+        }
+        return false
     }
 
     private fun readSystemProperty(key: String): String {
@@ -145,7 +184,7 @@ object RomHelper {
     }
 
     fun openVendorAutoStartSettings(context: Context) {
-        val candidates = when (detectBrand()) {
+        val candidates = when (detectBrand(context)) {
             RomBrand.XIAOMI -> listOf(
                 Intent().setComponent(
                     ComponentName(

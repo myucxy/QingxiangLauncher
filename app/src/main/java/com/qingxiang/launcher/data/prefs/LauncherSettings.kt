@@ -48,7 +48,8 @@ data class GuardSettings(
     val rootFrozenPackages: Set<String> = emptySet(),
     val maintenanceTempUnfrozenPackages: Set<String> = emptySet(),
     val rootPrivateDnsEnabled: Boolean = false,
-    val rootPrivateDnsHost: String = "dns.adguard-dns.com"
+    val rootPrivateDnsHost: String = "dns.adguard-dns.com",
+    val lunarisBackupJson: String = ""
 ) {
     fun isInMaintenance(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
         return remainingMaintenanceSeconds(nowEpochMs) > 0L

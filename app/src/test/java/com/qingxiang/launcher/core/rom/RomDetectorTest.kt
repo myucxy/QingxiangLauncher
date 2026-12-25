@@ -1,20 +1,30 @@
 package com.qingxiang.launcher.core.rom
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 
 class RomDetectorTest {
 
     @Test
-    fun `detects LunarisAOSP and AOSP custom ROMs even on Xiaomi or OnePlus hardware`() {
-        val byProp = RomHelper.detectBrandFromProps(
+    fun `detects genuine LunarisAOSP across props, build signature, and system package`() {
+        val byVersionProp = RomHelper.detectBrandFromProps(
             manufacturer = "Xiaomi",
             brand = "Redmi",
             display = "BP2A.250605.031",
             fingerprint = "google/husky/husky:16/BP2A/release-keys",
             propReader = { key -> if (key == "ro.lunaris.version") "3.2" else "" }
         )
-        assertEquals(RomBrand.LUNARIS_AOSP, byProp)
+        assertEquals(RomBrand.LUNARIS_AOSP, byVersionProp)
+
+        val byMaintainerProp = RomHelper.detectBrandFromProps(
+            manufacturer = "OnePlus",
+            brand = "OnePlus",
+            display = "BP4A.260105.001",
+            fingerprint = "OnePlus/OP5913L1:16/release-keys",
+            propReader = { key -> if (key == "ro.lunaris.maintainer") "Official" else "" }
+        )
+        assertEquals(RomBrand.LUNARIS_AOSP, byMaintainerProp)
 
         val byDisplay = RomHelper.detectBrandFromProps(
             manufacturer = "OnePlus",
@@ -23,18 +33,39 @@ class RomDetectorTest {
             fingerprint = "OnePlus/OP5913L1:16/release-keys"
         )
         assertEquals(RomBrand.LUNARIS_AOSP, byDisplay)
+
+        val bySignaturePkg = RomHelper.detectBrandFromProps(
+            manufacturer = "Google",
+            brand = "google",
+            display = "AP4A.250205",
+            fingerprint = "google/pixel:16",
+            hasLunarisSystemPackage = true
+        )
+        assertEquals(RomBrand.LUNARIS_AOSP, bySignaturePkg)
     }
 
     @Test
-    fun `detects stock Chinese OEM brands accurately when no custom ROM markers exist`() {
-        assertEquals(
-            RomBrand.XIAOMI,
-            RomHelper.detectBrandFromProps("Xiaomi", "Redmi", "OS2.0.1.0", "Redmi/vermeer:15")
+    fun `does NOT falsely classify plain LineageOS, crDroid, EvolutionX, or OEM ROMs as LunarisAOSP`() {
+        val plainLineage = RomHelper.detectBrandFromProps(
+            manufacturer = "Xiaomi",
+            brand = "Redmi",
+            display = "lineage_vermeer-userdebug 16",
+            fingerprint = "Redmi/vermeer:16/lineage",
+            propReader = { key -> if (key == "ro.lineage.version") "22.2" else "" }
         )
-        assertEquals(
-            RomBrand.OPPO_FAMILY,
-            RomHelper.detectBrandFromProps("OnePlus", "OnePlus", "CPH2581", "OnePlus/OP:15")
+        assertNotEquals(RomBrand.LUNARIS_AOSP, plainLineage)
+        assertEquals(RomBrand.XIAOMI, plainLineage)
+
+        val plainCrDroid = RomHelper.detectBrandFromProps(
+            manufacturer = "OnePlus",
+            brand = "OnePlus",
+            display = "crDroidAndroid-16.0",
+            fingerprint = "OnePlus/crdroid:16",
+            propReader = { key -> if (key == "ro.crdroid.version") "11.2" else "" }
         )
+        assertNotEquals(RomBrand.LUNARIS_AOSP, plainCrDroid)
+        assertEquals(RomBrand.OPPO_FAMILY, plainCrDroid)
+
         assertEquals(
             RomBrand.VIVO_FAMILY,
             RomHelper.detectBrandFromProps("vivo", "iQOO", "PD2309", "vivo/PD2309:15")

@@ -31,6 +31,19 @@
    .\scripts\activate-device-owner.ps1
    ```
 
+## LunarisAOSP (Android 15/16) 专属一键适老化优化
+
+当系统被准确识别为 **LunarisAOSP** 时，子女管理后台的【防护体检】页会自动显示 **「LunarisAOSP 专属适老化一键优化」** 卡片（非 LunarisAOSP 机型自动隐藏），支持一键应用并自动备份原始参数（随时一键还原）：
+- 全局系统大字（1.3x）+ 全局粗体 + 1 秒防手抖长按 + 2 分钟息屏 + 锁定竖屏 + 减弱动画
+- 自动切换传统三键导航 + 精简下拉快捷磁贴仅留手电筒（防误点飞行模式/勿扰）
+- 微信 + 清享桌面双防休眠保活 + 解锁 Android 15/16 受限制设置 + 私人 DNS 去广告 + Device Owner 防失联锁
+
+免 Root 的 LunarisAOSP 设备也可连电脑运行一键脚本：
+```powershell
+.\scripts\optimize-lunaris-senior.ps1           # 自动备份并应用优化
+.\scripts\optimize-lunaris-senior.ps1 -Restore  # 一键还原原始系统设置
+```
+
 ## 子女后台进入方式
 
 在老人主屏**连续快速点击顶部时间区域 5 次**，输入 6 位管理 PIN 码即可进入子女管理后台（忘记密码可通过装机时设置的备用恢复口令重置）。

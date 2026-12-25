@@ -204,6 +204,8 @@ class MainActivity : ComponentActivity() {
                                         onApplyRootKeepAlive = viewModel::applyRootKeepAlive,
                                         onToggleRootFreezePkg = viewModel::toggleRootFreezePackage,
                                         onToggleRootPrivateDns = viewModel::toggleRootPrivateDns,
+                                        onApplyLunarisOptimization = viewModel::applyLunarisSeniorOptimization,
+                                        onRestoreLunarisSettings = viewModel::restoreLunarisOriginalSettings,
                                         onRequestPhonePermissions = requestRuntimePermissions,
                                         onClearBlockLogs = viewModel::clearBlockLogs,
                                         onSaveCustomRulesJson = viewModel::saveCustomRulesJson,

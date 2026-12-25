@@ -6,6 +6,7 @@ import com.qingxiang.launcher.core.call.PhoneDialer
 import com.qingxiang.launcher.core.guard.GuardCoordinator
 import com.qingxiang.launcher.core.guard.dpc.DpcPolicyController
 import com.qingxiang.launcher.core.guard.root.RootPolicyController
+import com.qingxiang.launcher.core.rom.LunarisSeniorOptimizer
 import com.qingxiang.launcher.core.tts.TtsManager
 import com.qingxiang.launcher.data.avatar.AvatarStorageManager
 import com.qingxiang.launcher.data.db.QingxiangDatabase
@@ -37,6 +38,8 @@ class QingxiangApp : Application() {
         private set
     lateinit var guardCoordinator: GuardCoordinator
         private set
+    lateinit var lunarisSeniorOptimizer: LunarisSeniorOptimizer
+        private set
 
     /** Fast lock-free cache read by AccessibilityService on hot event path. */
     @Volatile
@@ -63,6 +66,7 @@ class QingxiangApp : Application() {
             dpcController = DpcPolicyController(this),
             rootController = RootPolicyController(packageName)
         )
+        lunarisSeniorOptimizer = LunarisSeniorOptimizer(packageName)
 
         appScope.launch {
             settingsRepository.settingsFlow.collect { latest ->

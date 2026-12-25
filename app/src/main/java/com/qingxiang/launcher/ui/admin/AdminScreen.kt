@@ -95,6 +95,8 @@ import com.qingxiang.launcher.core.guard.GuardStatusSnapshot
 import com.qingxiang.launcher.core.guard.dpc.DpcPolicyController
 import com.qingxiang.launcher.core.guard.root.ProtectedPackages
 import com.qingxiang.launcher.core.guard.rules.GuardRuleEngine
+import com.qingxiang.launcher.core.rom.LunarisOptimizationOptions
+import com.qingxiang.launcher.core.rom.RomBrand
 import com.qingxiang.launcher.core.rom.RomHelper
 import com.qingxiang.launcher.core.tts.TtsEngineStatus
 import com.qingxiang.launcher.core.wechat.WeChatRuleConfig
@@ -151,6 +153,8 @@ fun AdminScreen(
     onApplyRootKeepAlive: () -> Unit,
     onToggleRootFreezePkg: (String, Boolean) -> Unit,
     onToggleRootPrivateDns: (Boolean, String) -> Unit,
+    onApplyLunarisOptimization: (LunarisOptimizationOptions) -> Unit,
+    onRestoreLunarisSettings: () -> Unit,
     onRequestPhonePermissions: () -> Unit,
     onClearBlockLogs: () -> Unit,
     onSaveCustomRulesJson: (wechatJson: String, guardJson: String) -> Unit,
@@ -260,6 +264,8 @@ fun AdminScreen(
                         onApplyRootKeepAlive = onApplyRootKeepAlive,
                         onToggleRootFreezePkg = onToggleRootFreezePkg,
                         onToggleRootPrivateDns = onToggleRootPrivateDns,
+                        onApplyLunarisOptimization = onApplyLunarisOptimization,
+                        onRestoreLunarisSettings = onRestoreLunarisSettings,
                         onRequestPhonePermissions = onRequestPhonePermissions,
                         onClearBlockLogs = onClearBlockLogs,
                         onSaveCustomRulesJson = onSaveCustomRulesJson,
@@ -918,6 +924,8 @@ private fun GuardAndHealthTab(
     onApplyRootKeepAlive: () -> Unit,
     onToggleRootFreezePkg: (String, Boolean) -> Unit,
     onToggleRootPrivateDns: (Boolean, String) -> Unit,
+    onApplyLunarisOptimization: (LunarisOptimizationOptions) -> Unit,
+    onRestoreLunarisSettings: () -> Unit,
     onRequestPhonePermissions: () -> Unit,
     onClearBlockLogs: () -> Unit,
     onSaveCustomRulesJson: (String, String) -> Unit,
@@ -927,9 +935,12 @@ private fun GuardAndHealthTab(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val brand = remember { RomHelper.detectBrand() }
+    val brand = remember(context) { RomHelper.detectBrand(context) }
+    val isLunarisAosp = brand == RomBrand.LUNARIS_AOSP
     val guard = settings.guard
     var dnsInput by remember(guard.rootPrivateDnsHost) { mutableStateOf(guard.rootPrivateDnsHost) }
+    var lunarisOptions by remember { mutableStateOf(LunarisOptimizationOptions()) }
+    var confirmRestoreLunaris by remember { mutableStateOf(false) }
 
     val installedPkgSet = remember(installedApps) { installedApps.map { it.packageName }.toSet() }
     // Show ALL risk packages (sorted so installed or already-hidden/frozen packages appear first)
@@ -1030,6 +1041,89 @@ private fun GuardAndHealthTab(
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Button(onClick = { RomHelper.openAccessibilitySettings(context) }) { Text("立即去重新开启无障碍") }
+                }
+            }
+        }
+
+        // Exclusive LunarisAOSP Auto-Optimization Card (ONLY shown when LunarisAOSP is detected)
+        if (isLunarisAosp) {
+            val hasLunarisBackup = guard.lunarisBackupJson.isNotBlank()
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "LunarisAOSP 专属适老化一键优化",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (hasLunarisBackup) {
+                            "已应用适老化优化并备份原始系统参数，随时可一键还原。"
+                        } else {
+                            "已检测到 LunarisAOSP，勾选需要自动应用的老人友好系统优化（修改前自动备份原配置）："
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    LunarisOptionCheckRow("全局系统大字 (1.3x) + 全局粗体", lunarisOptions.globalLargeBoldFont) {
+                        lunarisOptions = lunarisOptions.copy(globalLargeBoldFont = it)
+                    }
+                    LunarisOptionCheckRow("1 秒防手抖长按 + 2 分钟息屏 + 锁定竖屏 + 减弱动画", lunarisOptions.antiTremorAndTimeout) {
+                        lunarisOptions = lunarisOptions.copy(antiTremorAndTimeout = it)
+                    }
+                    LunarisOptionCheckRow("自动切换为传统三键导航（防手势误触）", lunarisOptions.threeButtonNavigation) {
+                        lunarisOptions = lunarisOptions.copy(threeButtonNavigation = it)
+                    }
+                    LunarisOptionCheckRow("精简下拉快捷磁贴仅留手电筒（防误点飞行模式/勿扰）", lunarisOptions.minimalQuickSettingsTiles) {
+                        lunarisOptions = lunarisOptions.copy(minimalQuickSettingsTiles = it)
+                    }
+                    LunarisOptionCheckRow("微信 + 桌面防休眠保活 + 解锁受限制设置 + 关勿扰开震动", lunarisOptions.weChatAndLauncherKeepAlive) {
+                        lunarisOptions = lunarisOptions.copy(weChatAndLauncherKeepAlive = it)
+                    }
+                    LunarisOptionCheckRow("全机私人 DNS 去广告 (${dnsInput.ifBlank { "dns.adguard-dns.com" }})", lunarisOptions.privateDnsAdBlock) {
+                        lunarisOptions = lunarisOptions.copy(privateDnsAdBlock = it)
+                    }
+                    if (guardStatus.isDeviceOwner) {
+                        LunarisOptionCheckRow("Device Owner 防失联锁（禁飞行模式/禁改流量/防重置）", lunarisOptions.dpcAntiLostLock) {
+                            lunarisOptions = lunarisOptions.copy(dpcAntiLostLock = it)
+                        }
+                    }
+                    LunarisOptionCheckRow("静音非白名单应用推送与悬浮窗（保留微信/电话/短信）", lunarisOptions.silenceNonWhitelistNotifications) {
+                        lunarisOptions = lunarisOptions.copy(silenceNonWhitelistNotifications = it)
+                    }
+
+                    Button(
+                        onClick = { onApplyLunarisOptimization(lunarisOptions) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (hasLunarisBackup) "重新应用 LunarisAOSP 适老化优化" else "一键应用 LunarisAOSP 适老化优化")
+                    }
+
+                    if (!guardStatus.isRootAvailable && !guardStatus.isDeviceOwner) {
+                        OutlinedButton(
+                            onClick = {
+                                copyToClipboard(context, ".\\scripts\\optimize-lunaris-senior.ps1")
+                                onShowMessage("已复制免 Root ADB 一键脚本命令，连接电脑在项目目录运行即可")
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("免 Root？复制电脑端 ADB 一键优化脚本命令")
+                        }
+                    }
+
+                    if (hasLunarisBackup) {
+                        OutlinedButton(
+                            onClick = { confirmRestoreLunaris = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("一键还原 LunarisAOSP 原始系统设置", color = AlertRed)
+                        }
+                    }
                 }
             }
         }
@@ -1281,6 +1375,26 @@ private fun GuardAndHealthTab(
         }
 
         Spacer(modifier = Modifier.height(24.dp))
+    }
+
+    if (confirmRestoreLunaris) {
+        AlertDialog(
+            onDismissRequest = { confirmRestoreLunaris = false },
+            title = { Text("确认还原 LunarisAOSP 原始设置？") },
+            text = { Text("将把字体大小、导航栏、下拉磁贴、息屏与长按时间、DNS、静音通知及防失联锁恢复为优化前的原始状态。") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = AlertRed),
+                    onClick = {
+                        confirmRestoreLunaris = false
+                        onRestoreLunarisSettings()
+                    }
+                ) { Text("确认还原") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { confirmRestoreLunaris = false }) { Text("取消") }
+            }
+        )
     }
 
     if (confirmClearDpc) {
@@ -1539,6 +1653,28 @@ private fun GuardAndHealthTab(
             dismissButton = {
                 OutlinedButton(onClick = { pendingImportJson = null }) { Text("取消") }
             }
+        )
+    }
+}
+
+@Composable
+private fun LunarisOptionCheckRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) },
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onCheckedChange)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.weight(1f)
         )
     }
 }

@@ -70,6 +70,7 @@ class SettingsRepository(private val context: Context) {
         val GUARD_MAINT_TEMP_UNFROZEN = stringSetPreferencesKey("guard_maint_temp_unfrozen")
         val GUARD_ROOT_DNS_ENABLED = booleanPreferencesKey("guard_root_dns_enabled")
         val GUARD_ROOT_DNS_HOST = stringPreferencesKey("guard_root_dns_host")
+        val GUARD_LUNARIS_BACKUP_JSON = stringPreferencesKey("guard_lunaris_backup_json")
     }
 
     val settingsFlow: Flow<LauncherSettings> = context.qingxiangDataStore.data
@@ -253,7 +254,8 @@ class SettingsRepository(private val context: Context) {
             rootFrozenPackages = prefs[Keys.GUARD_ROOT_FROZEN] ?: emptySet(),
             maintenanceTempUnfrozenPackages = prefs[Keys.GUARD_MAINT_TEMP_UNFROZEN] ?: emptySet(),
             rootPrivateDnsEnabled = prefs[Keys.GUARD_ROOT_DNS_ENABLED] ?: false,
-            rootPrivateDnsHost = prefs[Keys.GUARD_ROOT_DNS_HOST] ?: "dns.adguard-dns.com"
+            rootPrivateDnsHost = prefs[Keys.GUARD_ROOT_DNS_HOST] ?: "dns.adguard-dns.com",
+            lunarisBackupJson = prefs[Keys.GUARD_LUNARIS_BACKUP_JSON] ?: ""
         )
     }
 
@@ -270,6 +272,7 @@ class SettingsRepository(private val context: Context) {
         prefs[Keys.GUARD_MAINT_TEMP_UNFROZEN] = updated.maintenanceTempUnfrozenPackages
         prefs[Keys.GUARD_ROOT_DNS_ENABLED] = updated.rootPrivateDnsEnabled
         prefs[Keys.GUARD_ROOT_DNS_HOST] = updated.rootPrivateDnsHost.trim()
+        prefs[Keys.GUARD_LUNARIS_BACKUP_JSON] = updated.lunarisBackupJson
     }
 
     companion object {
