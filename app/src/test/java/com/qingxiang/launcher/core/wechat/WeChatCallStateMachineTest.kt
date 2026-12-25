@@ -171,4 +171,167 @@ class WeChatCallStateMachineTest {
         assertTrue(timedOut is WeChatAutomationCommand.Failed)
         assertEquals(WeChatCallStage.FAILED, sm.stage)
     }
+
+    @Test
+    fun `dials via immutable WeChat ID even when contact changed nickname and ignores lookup rows`() {
+        val sm = WeChatCallStateMachine()
+        sm.start(
+            WeChatCallRequest(
+                displayName = "大儿子",
+                wechatId = "zhangsan_88",
+                primaryWeChatName = "",
+                callType = CallActionType.WECHAT_VIDEO,
+                startedAtMs = 1_000L
+            )
+        )
+
+        // Step 1: Main list has no matching name -> clicks Search
+        val mainScreen = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(
+                UiNodeSnapshot(id = 1, contentDescription = "搜索", clickable = true),
+                UiNodeSnapshot(id = 2, text = "阳光大男孩", clickable = true) // Changed nickname!
+            )
+        )
+        assertEquals(1, (sm.onScreenUpdated(mainScreen, 1_500L) as WeChatAutomationCommand.ClickNode).nodeId)
+
+        // Step 2: Search page -> inputs immutable WeChat ID
+        val emptySearch = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(
+                UiNodeSnapshot(id = 5, className = "android.widget.EditText", editable = true, text = "")
+            )
+        )
+        val inputCmd = sm.onScreenUpdated(emptySearch, 2_000L) as WeChatAutomationCommand.InputText
+        assertEquals("zhangsan_88", inputCmd.text)
+
+        // Step 3: Search results contain BOTH blacklisted "查找微信号" / "搜一搜" AND real local friend "微信号: zhangsan_88"
+        val searchResults = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(
+                UiNodeSnapshot(id = 5, className = "android.widget.EditText", editable = true, text = "zhangsan_88"),
+                UiNodeSnapshot(id = 6, text = "查找微信号: zhangsan_88", clickable = true),
+                UiNodeSnapshot(id = 7, text = "搜一搜 zhangsan_88", clickable = true),
+                UiNodeSnapshot(id = 8, text = "阳光大男孩", clickable = false),
+                UiNodeSnapshot(id = 9, text = "微信号: zhangsan_88", clickable = true)
+            )
+        )
+        val pickCmd = sm.onScreenUpdated(searchResults, 2_500L) as WeChatAutomationCommand.ClickNode
+        assertEquals(9, pickCmd.nodeId)
+
+        // Step 4: Enters chat room whose title is the NEW nickname "阳光大男孩" (NOT wechatId!)
+        // Must NOT back out — must proceed straight to clicking "+" -> "视频通话" -> confirm!
+        val chatRoomChangedNickname = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(
+                UiNodeSnapshot(id = 10, text = "阳光大男孩"),
+                UiNodeSnapshot(id = 11, contentDescription = "更多功能按钮，已折叠", clickable = true)
+            )
+        )
+        val plusCmd = sm.onScreenUpdated(chatRoomChangedNickname, 3_000L) as WeChatAutomationCommand.ClickNode
+        assertEquals(11, plusCmd.nodeId)
+
+        val panelScreen = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(
+                UiNodeSnapshot(id = 10, text = "阳光大男孩"),
+                UiNodeSnapshot(id = 11, contentDescription = "更多功能按钮", clickable = true),
+                UiNodeSnapshot(id = 12, text = "视频通话", clickable = true)
+            )
+        )
+        assertEquals(12, (sm.onScreenUpdated(panelScreen, 3_400L) as WeChatAutomationCommand.ClickNode).nodeId)
+
+        val confirmDialog = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(
+                UiNodeSnapshot(id = 20, text = "视频通话", clickable = true),
+                UiNodeSnapshot(id = 21, text = "语音通话", clickable = true)
+            )
+        )
+        assertEquals(20, (sm.onScreenUpdated(confirmDialog, 3_800L) as WeChatAutomationCommand.ClickNode).nodeId)
+        assertEquals(WeChatCallStage.COMPLETED, sm.stage)
+    }
+
+    @Test
+    fun `prioritizes WeChat ID in search and falls back to nickname if WeChat ID has no match`() {
+        val sm = WeChatCallStateMachine()
+        sm.start(
+            WeChatCallRequest(
+                displayName = "闺女",
+                wechatId = "xiaohong_wx",
+                primaryWeChatName = "张小红",
+                callType = CallActionType.WECHAT_VOICE,
+                startedAtMs = 1_000L
+            )
+        )
+
+        val mainScreen = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(UiNodeSnapshot(id = 1, contentDescription = "搜索", clickable = true))
+        )
+        assertEquals(1, (sm.onScreenUpdated(mainScreen, 1_300L) as WeChatAutomationCommand.ClickNode).nodeId)
+
+        val searchBox = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(UiNodeSnapshot(id = 5, className = "android.widget.EditText", editable = true, text = ""))
+        )
+        assertEquals("xiaohong_wx", (sm.onScreenUpdated(searchBox, 1_800L) as WeChatAutomationCommand.InputText).text)
+
+        // Only blacklisted lookup rows appear for 3 seconds -> falls back to primaryWeChatName
+        val noFriendResult = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(
+                UiNodeSnapshot(id = 5, className = "android.widget.EditText", editable = true, text = "xiaohong_wx"),
+                UiNodeSnapshot(id = 6, text = "查找微信号: xiaohong_wx", clickable = true)
+            )
+        )
+        assertEquals("张小红", (sm.onScreenUpdated(noFriendResult, 4_800L) as WeChatAutomationCommand.InputText).text)
+    }
+
+    @Test
+    fun `supports contact profile card fast-path after verified WeChat ID click`() {
+        val sm = WeChatCallStateMachine()
+        sm.start(
+            WeChatCallRequest(
+                displayName = "大儿子",
+                wechatId = "wxid_son_001",
+                callType = CallActionType.WECHAT_VOICE,
+                startedAtMs = 1_000L
+            )
+        )
+
+        val mainScreen = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(UiNodeSnapshot(id = 1, contentDescription = "搜索", clickable = true))
+        )
+        sm.onScreenUpdated(mainScreen, 1_200L)
+
+        val searchScreen = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(
+                UiNodeSnapshot(id = 5, className = "android.widget.EditText", editable = true, text = "wxid_son_001"),
+                UiNodeSnapshot(id = 8, text = "微信号：wxid_son_001", clickable = true)
+            )
+        )
+        assertEquals(8, (sm.onScreenUpdated(searchScreen, 1_600L) as WeChatAutomationCommand.ClickNode).nodeId)
+
+        val profileScreen = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(
+                UiNodeSnapshot(id = 30, text = "发消息", clickable = true),
+                UiNodeSnapshot(id = 31, text = "音视频通话", clickable = true)
+            )
+        )
+        assertEquals(31, (sm.onScreenUpdated(profileScreen, 2_000L) as WeChatAutomationCommand.ClickNode).nodeId)
+
+        val confirmDialog = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(
+                UiNodeSnapshot(id = 40, text = "视频通话", clickable = true),
+                UiNodeSnapshot(id = 41, text = "语音通话", clickable = true)
+            )
+        )
+        assertEquals(41, (sm.onScreenUpdated(confirmDialog, 2_400L) as WeChatAutomationCommand.ClickNode).nodeId)
+        assertEquals(WeChatCallStage.COMPLETED, sm.stage)
+    }
 }

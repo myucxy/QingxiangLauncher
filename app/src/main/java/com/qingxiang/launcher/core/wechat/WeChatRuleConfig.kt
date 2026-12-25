@@ -18,6 +18,19 @@ data class WeChatRuleConfig(
     val videoCallMenuTokens: List<String> = listOf("视频通话", "Video Call"),
     val confirmVideoTokens: List<String> = listOf("视频通话", "Video Call"),
     val confirmVoiceTokens: List<String> = listOf("语音通话", "Voice Call"),
+    val profileCallTokens: List<String> = listOf("音视频通话", "Voice or Video Call"),
+    val profileSendMessageTokens: List<String> = listOf("发消息", "Messages"),
+    val wechatIdResultPrefixes: List<String> = listOf("微信号:", "微信号：", "WeChat ID:", "WeChat ID："),
+    val searchNonContactBlacklist: List<String> = listOf(
+        "查找微信号",
+        "查找手机/QQ号",
+        "搜一搜",
+        "搜索网络结果",
+        "网络查找",
+        "添加朋友",
+        "Search WeChat ID",
+        "Look up"
+    ),
     val messageInputTokens: List<String> = listOf("发送", "按住 说话", "切换到按住说话", "切换到键盘", "表情"),
     val incomingCallTokens: List<String> = listOf(
         "邀请你视频通话",

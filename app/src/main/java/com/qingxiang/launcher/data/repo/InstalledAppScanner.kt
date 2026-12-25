@@ -8,10 +8,13 @@ import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/**
+ * Lightweight immutable metadata for installed launchable apps.
+ * Intentionally omits eager Drawable loading so Admin Whitelist scanning is fast with zero GC stutter.
+ */
 data class InstalledAppInfo(
     val packageName: String,
     val label: String,
-    val icon: Drawable?,
     val isSystemApp: Boolean
 )
 
@@ -32,13 +35,11 @@ class InstalledAppScanner(private val context: Context) {
                 val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
                 if (pkg == context.packageName) return@mapNotNull null
                 val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
-                val icon = runCatching { info.loadIcon(pm) }.getOrNull()
                 val isSystem = (info.activityInfo.applicationInfo.flags and
                     android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
                 InstalledAppInfo(
                     packageName = pkg,
                     label = label,
-                    icon = icon,
                     isSystemApp = isSystem
                 )
             }

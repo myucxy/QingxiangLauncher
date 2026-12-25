@@ -6,6 +6,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 class QingxiangTypeConverters {
     @TypeConverter
@@ -22,7 +24,7 @@ class QingxiangTypeConverters {
         WhitelistAppEntity::class,
         BlockLogEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(QingxiangTypeConverters::class)
@@ -35,13 +37,22 @@ abstract class QingxiangDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: QingxiangDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE family_contacts ADD COLUMN wechatId TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): QingxiangDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     QingxiangDatabase::class.java,
                     "qingxiang_launcher.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

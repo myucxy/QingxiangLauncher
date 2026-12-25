@@ -36,6 +36,7 @@ import com.qingxiang.launcher.ui.admin.AdminScreen
 import com.qingxiang.launcher.ui.admin.PinLockDialog
 import com.qingxiang.launcher.ui.home.HomeScreen
 import com.qingxiang.launcher.ui.setup.SetupWizardScreen
+import com.qingxiang.launcher.ui.theme.AdminCompactTheme
 import com.qingxiang.launcher.ui.theme.QingxiangTheme
 import com.qingxiang.launcher.ui.theme.WarmBackground
 
@@ -68,6 +69,7 @@ class MainActivity : ComponentActivity() {
             val ttsEngineStatus by viewModel.ttsEngineStatus.collectAsStateWithLifecycle()
             val weChatCallState by viewModel.weChatCallState.collectAsStateWithLifecycle()
             val maintenanceRemainingSec by viewModel.maintenanceRemainingSec.collectAsStateWithLifecycle()
+            val manualUpdateState by viewModel.manualUpdateState.collectAsStateWithLifecycle()
 
             var currentScreen by currentScreenState
             var showPinDialog by showPinDialogState
@@ -183,6 +185,8 @@ class MainActivity : ComponentActivity() {
                                         guardStatus = guardStatus,
                                         maintenanceRemainingSec = maintenanceRemainingSec,
                                         ttsEngineStatus = ttsEngineStatus,
+                                        manualUpdateState = manualUpdateState,
+                                        installedCertFingerprint = viewModel.installedCertFingerprint,
                                         onCreateCameraUri = viewModel::createCameraCaptureUri,
                                         onBackToHome = { currentScreen = AppScreen.HOME },
                                         onRefreshInstalledApps = viewModel::refreshInstalledApps,
@@ -206,6 +210,11 @@ class MainActivity : ComponentActivity() {
                                         onToggleRootPrivateDns = viewModel::toggleRootPrivateDns,
                                         onApplyLunarisOptimization = viewModel::applyLunarisSeniorOptimization,
                                         onRestoreLunarisSettings = viewModel::restoreLunarisOriginalSettings,
+                                        onCheckManualUpdate = viewModel::checkManualUpdate,
+                                        onDownloadManualUpdate = viewModel::downloadAndVerifyManualUpdate,
+                                        onVerifyLocalApkUpdate = viewModel::verifyLocalApkForManualUpdate,
+                                        onInstallVerifiedUpdate = viewModel::installVerifiedManualUpdate,
+                                        onResetManualUpdate = viewModel::resetManualUpdateState,
                                         onRequestPhonePermissions = requestRuntimePermissions,
                                         onClearBlockLogs = viewModel::clearBlockLogs,
                                         onSaveCustomRulesJson = viewModel::saveCustomRulesJson,
@@ -219,27 +228,29 @@ class MainActivity : ComponentActivity() {
                         }
 
                         if (showPinDialog) {
-                            PinLockDialog(
-                                onDismiss = { showPinDialog = false },
-                                onVerifyPin = { pin, cb ->
-                                    viewModel.verifyPin(pin) { result ->
-                                        cb(result)
-                                        if (result is PinVerifyResult.Success) {
-                                            showPinDialog = false
-                                            currentScreen = AppScreen.ADMIN
+                            AdminCompactTheme(themeMode = settings.themeMode) {
+                                PinLockDialog(
+                                    onDismiss = { showPinDialog = false },
+                                    onVerifyPin = { pin, cb ->
+                                        viewModel.verifyPin(pin) { result ->
+                                            cb(result)
+                                            if (result is PinVerifyResult.Success) {
+                                                showPinDialog = false
+                                                currentScreen = AppScreen.ADMIN
+                                            }
+                                        }
+                                    },
+                                    onResetPinWithRecovery = { recovery, newPin, cb ->
+                                        viewModel.resetPinWithRecovery(recovery, newPin) { ok ->
+                                            cb(ok)
+                                            if (ok) {
+                                                showPinDialog = false
+                                                currentScreen = AppScreen.ADMIN
+                                            }
                                         }
                                     }
-                                },
-                                onResetPinWithRecovery = { recovery, newPin, cb ->
-                                    viewModel.resetPinWithRecovery(recovery, newPin) { ok ->
-                                        cb(ok)
-                                        if (ok) {
-                                            showPinDialog = false
-                                            currentScreen = AppScreen.ADMIN
-                                        }
-                                    }
-                                }
-                            )
+                                )
+                            }
                         }
                     }
                 }

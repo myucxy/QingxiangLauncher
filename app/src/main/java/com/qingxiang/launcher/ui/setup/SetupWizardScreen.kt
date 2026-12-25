@@ -40,7 +40,7 @@ import com.qingxiang.launcher.data.prefs.PinSecurityHelper
 fun SetupWizardScreen(
     guardStatus: GuardStatusSnapshot,
     onSavePinAndRecovery: (pin: String, recoveryCode: String) -> Unit,
-    onQuickAddContact: (displayName: String, wechatName: String, phone: String) -> Unit,
+    onQuickAddContact: (displayName: String, wechatId: String, wechatName: String, phone: String) -> Unit,
     onRequestPhonePermissions: () -> Unit,
     onCompleteSetup: () -> Unit
 ) {
@@ -53,6 +53,7 @@ fun SetupWizardScreen(
     var errorMsg by rememberSaveable { mutableStateOf<String?>(null) }
 
     var firstDisplayName by rememberSaveable { mutableStateOf("") }
+    var firstWeChatId by rememberSaveable { mutableStateOf("") }
     var firstWeChatName by rememberSaveable { mutableStateOf("") }
     var firstPhone by rememberSaveable { mutableStateOf("") }
 
@@ -169,9 +170,16 @@ fun SetupWizardScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
+                                value = firstWeChatId,
+                                onValueChange = { firstWeChatId = it.trim() },
+                                label = { Text("微信号（推荐，唯一不变，防改昵称失效）") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
                                 value = firstWeChatName,
                                 onValueChange = { firstWeChatName = it },
-                                label = { Text("微信备注名或昵称（用于自动拨微信视频）") },
+                                label = { Text("微信备注名或昵称（可选，来电播报匹配用）") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -198,9 +206,14 @@ fun SetupWizardScreen(
                                 Button(
                                     onClick = {
                                         if (firstDisplayName.isNotBlank()) {
+                                            val cleanId = firstWeChatId.trim()
+                                            val cleanName = firstWeChatName.trim().ifBlank {
+                                                if (cleanId.isBlank()) firstDisplayName.trim() else ""
+                                            }
                                             onQuickAddContact(
                                                 firstDisplayName.trim(),
-                                                firstWeChatName.trim().ifBlank { firstDisplayName.trim() },
+                                                cleanId,
+                                                cleanName,
                                                 firstPhone.trim()
                                             )
                                         }

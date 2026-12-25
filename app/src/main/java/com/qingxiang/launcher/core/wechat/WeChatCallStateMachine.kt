@@ -25,6 +25,37 @@ data class UiNodeSnapshot(
         return text.trim().equals(target, ignoreCase = true) ||
             contentDescription.trim().equals(target, ignoreCase = true)
     }
+
+    /**
+     * Matches a local WeChat contact search result row by WeChat ID (e.g., "微信号: zhangsan_88"),
+     * while strictly excluding online lookup / "搜一搜" / "查找微信号" rows.
+     */
+    fun matchesWeChatIdResult(wechatId: String, config: WeChatRuleConfig): Boolean {
+        if (editable || wechatId.isBlank()) return false
+        val target = wechatId.trim()
+        val candidates = listOf(text.trim(), contentDescription.trim()).filter { it.isNotEmpty() }
+        if (candidates.isEmpty()) return false
+
+        for (raw in candidates) {
+            if (config.searchNonContactBlacklist.any { raw.contains(it, ignoreCase = true) }) {
+                continue
+            }
+            if (raw.equals(target, ignoreCase = true)) {
+                return true
+            }
+            for (prefix in config.wechatIdResultPrefixes) {
+                val idx = raw.indexOf(prefix, ignoreCase = true)
+                if (idx >= 0) {
+                    val valuePart = raw.substring(idx + prefix.length).trim()
+                    val idToken = valuePart.split(Regex("[\\s,，;；]+"), limit = 2).firstOrNull().orEmpty()
+                    if (idToken.equals(target, ignoreCase = true)) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
 }
 
 data class UiScreenSnapshot(
@@ -48,7 +79,8 @@ enum class WeChatCallStage {
 
 data class WeChatCallRequest(
     val displayName: String,
-    val primaryWeChatName: String,
+    val wechatId: String = "",
+    val primaryWeChatName: String = "",
     val backupWeChatName: String = "",
     val callType: CallActionType,
     val startedAtMs: Long
@@ -59,6 +91,11 @@ data class WeChatCallRequest(
         }
     }
 }
+
+private data class SearchQueryCandidate(
+    val value: String,
+    val isWeChatId: Boolean
+)
 
 sealed interface WeChatAutomationCommand {
     data object Wait : WeChatAutomationCommand
@@ -72,9 +109,10 @@ sealed interface WeChatAutomationCommand {
 /**
  * Pure semantic state machine for initiating WeChat video/voice calls without hard-coded pixel coordinates.
  * Supports:
- * - Current chat fast path
+ * - Unique WeChat ID (微信号) search — immune to nickname/remark changes
+ * - Current chat fast path & recent chats list fast path
  * - Stuck sub-page / wrong chat room back-navigation recovery
- * - Recent chats list -> Search bar fallback -> Backup WeChat name fallback
+ * - Search fallback chain: WeChat ID -> Primary WeChat name -> Backup WeChat name
  * - Deterministic timeout circuit breaker
  */
 class WeChatCallStateMachine(
@@ -86,14 +124,18 @@ class WeChatCallStateMachine(
     var activeRequest: WeChatCallRequest? = null
         private set
 
-    private var usingBackupName: Boolean = false
+    private var searchQueries: List<SearchQueryCandidate> = emptyList()
+    private var currentQueryIndex: Int = 0
+    private var openedViaVerifiedSearchResult: Boolean = false
     private var lastSearchTypedAtMs: Long = 0L
     private var backRecoveryCount: Int = 0
     private var lastBackAtMs: Long = 0L
 
     fun start(request: WeChatCallRequest) {
         activeRequest = request
-        usingBackupName = false
+        searchQueries = buildSearchCandidates(request)
+        currentQueryIndex = 0
+        openedViaVerifiedSearchResult = false
         lastSearchTypedAtMs = 0L
         backRecoveryCount = 0
         lastBackAtMs = 0L
@@ -102,7 +144,9 @@ class WeChatCallStateMachine(
 
     fun reset() {
         activeRequest = null
-        usingBackupName = false
+        searchQueries = emptyList()
+        currentQueryIndex = 0
+        openedViaVerifiedSearchResult = false
         lastSearchTypedAtMs = 0L
         backRecoveryCount = 0
         lastBackAtMs = 0L
@@ -110,12 +154,7 @@ class WeChatCallStateMachine(
     }
 
     fun currentTargetName(): String {
-        val req = activeRequest ?: return ""
-        return if (usingBackupName && req.backupWeChatName.isNotBlank()) {
-            req.backupWeChatName.trim()
-        } else {
-            req.primaryWeChatName.trim()
-        }
+        return searchQueries.getOrNull(currentQueryIndex)?.value.orEmpty()
     }
 
     fun onScreenUpdated(screen: UiScreenSnapshot, nowMs: Long): WeChatAutomationCommand {
@@ -133,10 +172,10 @@ class WeChatCallStateMachine(
             return WeChatAutomationCommand.Wait
         }
 
-        val targetName = currentTargetName()
-        if (targetName.isBlank()) {
+        val currentCandidate = searchQueries.getOrNull(currentQueryIndex)
+        if (currentCandidate == null) {
             stage = WeChatCallStage.FAILED
-            return WeChatAutomationCommand.Failed("未设置该亲友的微信名称")
+            return WeChatAutomationCommand.Failed("未设置该亲友的微信号或微信名称")
         }
 
         // 1. Confirm dialog ("视频通话" + "语音通话" shown together)
@@ -158,7 +197,8 @@ class WeChatCallStateMachine(
         }
 
         // 2. Inside target contact's chat room
-        val inTargetChat = isInsideChatWithTarget(screen, targetName)
+        // When entered via verified WeChat ID / name search result, trust the opened chat even if nickname changed!
+        val inTargetChat = isInsideChatWithTarget(screen, req)
         if (inTargetChat) {
             // Do NOT fall through and collapse "+" panel while waiting for confirm dialog to render
             if (stage == WeChatCallStage.CLICKING_VIDEO_ENTRY) {
@@ -179,6 +219,23 @@ class WeChatCallStateMachine(
             return WeChatAutomationCommand.Wait
         }
 
+        // 2b. If clicking a search result landed on Contact Profile card ("音视频通话" / "发消息")
+        if (openedViaVerifiedSearchResult && !hasChatComposer(screen)) {
+            if (stage == WeChatCallStage.CLICKING_VIDEO_ENTRY) {
+                return WeChatAutomationCommand.Wait
+            }
+            val profileCallNode = screen.nodes.firstOrNull { !it.editable && it.matchesAnyToken(config.profileCallTokens) }
+            if (profileCallNode != null) {
+                stage = WeChatCallStage.CLICKING_VIDEO_ENTRY
+                return WeChatAutomationCommand.ClickNode(profileCallNode.id, "点击资料页音视频通话")
+            }
+            val sendMsgNode = screen.nodes.firstOrNull { !it.editable && it.matchesAnyToken(config.profileSendMessageTokens) }
+            if (sendMsgNode != null) {
+                stage = WeChatCallStage.OPENING_PLUS_MENU
+                return WeChatAutomationCommand.ClickNode(sendMsgNode.id, "进入亲友聊天界面")
+            }
+        }
+
         // 3. On search screen (editable search EditText present while searching)
         val searchInput = screen.nodes.firstOrNull { node ->
             node.editable || config.searchInputClassNames.any { it == node.className }
@@ -186,27 +243,36 @@ class WeChatCallStateMachine(
         if (searchInput != null && (stage == WeChatCallStage.ENTERING_SEARCH_QUERY ||
                 stage == WeChatCallStage.SELECTING_SEARCH_RESULT)
         ) {
-            val resultNode = screen.nodes.firstOrNull { node ->
-                node.id != searchInput.id && !node.editable && node.matchesName(targetName)
-            }
+            val resultNode = findSearchResultNode(screen, searchInput.id, currentCandidate)
             if (resultNode != null) {
+                openedViaVerifiedSearchResult = true
                 stage = WeChatCallStage.OPENING_PLUS_MENU
-                return WeChatAutomationCommand.ClickNode(resultNode.id, "点击搜索结果：$targetName")
+                val label = if (currentCandidate.isWeChatId) "微信号 ${currentCandidate.value}" else currentCandidate.value
+                return WeChatAutomationCommand.ClickNode(resultNode.id, "点击搜索结果：$label")
             }
 
-            if (searchInput.text.trim() != targetName) {
+            if (searchInput.text.trim() != currentCandidate.value) {
                 stage = WeChatCallStage.SELECTING_SEARCH_RESULT
                 lastSearchTypedAtMs = nowMs
-                return WeChatAutomationCommand.InputText(searchInput.id, targetName, "搜索微信联系人：$targetName")
+                val note = if (currentCandidate.isWeChatId) {
+                    "按微信号搜索：${currentCandidate.value}"
+                } else {
+                    "搜索微信联系人：${currentCandidate.value}"
+                }
+                return WeChatAutomationCommand.InputText(searchInput.id, currentCandidate.value, note)
             }
 
-            if (!usingBackupName && req.backupWeChatName.isNotBlank() &&
+            if (currentQueryIndex < searchQueries.lastIndex &&
                 lastSearchTypedAtMs > 0L && (nowMs - lastSearchTypedAtMs) > 2_500L
             ) {
-                usingBackupName = true
+                currentQueryIndex++
                 lastSearchTypedAtMs = nowMs
-                val backup = currentTargetName()
-                return WeChatAutomationCommand.InputText(searchInput.id, backup, "主名未命中，改用备选名：$backup")
+                val next = searchQueries[currentQueryIndex]
+                return WeChatAutomationCommand.InputText(
+                    searchInput.id,
+                    next.value,
+                    "未命中，改用备选名称搜索：${next.value}"
+                )
             }
 
             return WeChatAutomationCommand.Wait
@@ -221,14 +287,19 @@ class WeChatCallStateMachine(
             return WeChatAutomationCommand.PerformBack("返回微信聊天列表")
         }
 
-        // 5. On WeChat main list: try matching contact directly in recent conversation list
-        val directContactNode = screen.nodes.firstOrNull { !it.editable && it.matchesName(targetName) }
-        if (directContactNode != null) {
-            stage = WeChatCallStage.OPENING_PLUS_MENU
-            return WeChatAutomationCommand.ClickNode(directContactNode.id, "从最近列表进入：$targetName")
+        // 5. On WeChat main list: try matching contact directly by known remark/nickname in recent chats
+        val knownNames = knownDisplayNames(req)
+        if (knownNames.isNotEmpty()) {
+            val directContactNode = screen.nodes.firstOrNull { node ->
+                !node.editable && knownNames.any { name -> node.matchesName(name) }
+            }
+            if (directContactNode != null) {
+                stage = WeChatCallStage.OPENING_PLUS_MENU
+                return WeChatAutomationCommand.ClickNode(directContactNode.id, "从最近列表进入：${directContactNode.text}")
+            }
         }
 
-        // 6. Fallback: tap top Search button
+        // 6. Tap top Search button (also primary path when searching by unique WeChat ID)
         val searchButton = screen.nodes.firstOrNull { it.matchesAnyToken(config.searchButtonTokens) }
         if (searchButton != null) {
             stage = WeChatCallStage.ENTERING_SEARCH_QUERY
@@ -251,14 +322,59 @@ class WeChatCallStateMachine(
         return WeChatAutomationCommand.Wait
     }
 
+    private fun buildSearchCandidates(req: WeChatCallRequest): List<SearchQueryCandidate> {
+        val list = mutableListOf<SearchQueryCandidate>()
+        val seen = HashSet<String>()
+        fun addIfNew(raw: String, isWeChatId: Boolean) {
+            val trimmed = raw.trim()
+            if (trimmed.isNotEmpty() && seen.add(trimmed.lowercase())) {
+                list.add(SearchQueryCandidate(trimmed, isWeChatId))
+            }
+        }
+        // Prioritize immutable WeChat ID first during search, then remark/nickname, then backup name
+        addIfNew(req.wechatId, isWeChatId = true)
+        addIfNew(req.primaryWeChatName, isWeChatId = false)
+        addIfNew(req.backupWeChatName, isWeChatId = false)
+        return list
+    }
+
+    private fun knownDisplayNames(req: WeChatCallRequest): List<String> {
+        return listOf(req.primaryWeChatName.trim(), req.backupWeChatName.trim()).filter { it.isNotEmpty() }
+    }
+
+    private fun findSearchResultNode(
+        screen: UiScreenSnapshot,
+        searchInputId: Int,
+        candidate: SearchQueryCandidate
+    ): UiNodeSnapshot? {
+        return if (candidate.isWeChatId) {
+            screen.nodes.firstOrNull { node ->
+                node.id != searchInputId && node.matchesWeChatIdResult(candidate.value, config)
+            }
+        } else {
+            screen.nodes.firstOrNull { node ->
+                node.id != searchInputId &&
+                    !node.editable &&
+                    !config.searchNonContactBlacklist.any {
+                        node.text.contains(it, ignoreCase = true) ||
+                            node.contentDescription.contains(it, ignoreCase = true)
+                    } &&
+                    node.matchesName(candidate.value)
+            }
+        }
+    }
+
     private fun hasChatComposer(screen: UiScreenSnapshot): Boolean {
         return screen.nodes.any {
             it.matchesAnyToken(config.moreFunctionsTokens) || it.matchesAnyToken(config.messageInputTokens)
         }
     }
 
-    private fun isInsideChatWithTarget(screen: UiScreenSnapshot, targetName: String): Boolean {
+    private fun isInsideChatWithTarget(screen: UiScreenSnapshot, req: WeChatCallRequest): Boolean {
         if (!hasChatComposer(screen)) return false
-        return screen.nodes.any { !it.editable && it.matchesName(targetName) }
+        if (openedViaVerifiedSearchResult) return true
+        val names = knownDisplayNames(req)
+        if (names.isEmpty()) return false
+        return screen.nodes.any { node -> !node.editable && names.any { name -> node.matchesName(name) } }
     }
 }

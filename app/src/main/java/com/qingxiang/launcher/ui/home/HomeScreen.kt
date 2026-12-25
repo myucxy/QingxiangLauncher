@@ -684,12 +684,11 @@ private fun ClockStatusHeader(
     val showLowBatteryWarning = !isCharging && batteryPct <= 20
 
     Card(
+        onClick = onTapHeader,
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(2.dp, MaterialTheme.colorScheme.outline),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onTapHeader)
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
@@ -733,8 +732,10 @@ private fun ClockStatusHeader(
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = if (lunarText.isNotBlank()) "$dateText · $lunarText" else dateText,
-                style = MaterialTheme.typography.titleMedium,
+                text = if (lunarText.isNotBlank()) "$dateText  $lunarText" else dateText,
+                fontSize = 16.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -838,10 +839,11 @@ private fun FamilyContactCard(
     }
 
     Card(
+        onClick = firePrimary,
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(2.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier.clickable(onClick = firePrimary)
+        modifier = modifier
     ) {
         Column(
             modifier = Modifier
@@ -973,14 +975,11 @@ private fun WhitelistAppTile(
     modifier: Modifier = Modifier
 ) {
     Card(
+        onClick = { if (throttle.tryAcquire()) onClick() },
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(2.dp, MaterialTheme.colorScheme.outline),
-        modifier = modifier
-            .heightIn(min = 148.dp)
-            .clickable {
-                if (throttle.tryAcquire()) onClick()
-            }
+        modifier = modifier.heightIn(min = 148.dp)
     ) {
         Column(
             modifier = Modifier

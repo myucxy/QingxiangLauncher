@@ -19,6 +19,8 @@ data class FamilyContactEntity(
     val displayName: String,
     /** Phone number for direct calling and incoming call caller matching. */
     val phoneNumber: String = "",
+    /** Unique WeChat ID (微信号) — immune to nickname changes; prioritized during WeChat search. */
+    val wechatId: String = "",
     /** Primary WeChat remark or nickname used by Accessibility automation and incoming call matching. */
     val wechatSearchName: String = "",
     /** Optional fallback WeChat name in case the remark was renamed. */

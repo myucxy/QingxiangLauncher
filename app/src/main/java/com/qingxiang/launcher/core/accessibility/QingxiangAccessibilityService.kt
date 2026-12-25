@@ -314,9 +314,13 @@ class QingxiangAccessibilityService : AccessibilityService() {
         actionType: CallActionType,
         ruleConfig: WeChatRuleConfig
     ): Boolean {
-        val primaryName = contact.wechatSearchName.ifBlank { contact.displayName }.trim()
-        if (primaryName.isBlank()) {
-            _weChatCallState.value = WeChatCallUiState.Failed("请先在子女后台填写该亲友的微信名称")
+        val wechatId = contact.wechatId.trim()
+        val primaryName = contact.wechatSearchName.trim().ifBlank {
+            if (wechatId.isBlank()) contact.displayName.trim() else ""
+        }
+        val backupName = contact.wechatBackupName.trim()
+        if (wechatId.isBlank() && primaryName.isBlank() && backupName.isBlank()) {
+            _weChatCallState.value = WeChatCallUiState.Failed("请先在子女后台填写该亲友的微信号或微信名称")
             return false
         }
 
@@ -333,8 +337,9 @@ class QingxiangAccessibilityService : AccessibilityService() {
         machine.start(
             WeChatCallRequest(
                 displayName = contact.displayName,
+                wechatId = wechatId,
                 primaryWeChatName = primaryName,
-                backupWeChatName = contact.wechatBackupName,
+                backupWeChatName = backupName,
                 callType = actionType,
                 startedAtMs = System.currentTimeMillis()
             )

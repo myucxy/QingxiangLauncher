@@ -160,7 +160,8 @@ object CallerNameResolver {
         if (rawName.isBlank()) return null
         val target = rawName.trim()
         return familyContacts.firstOrNull { contact ->
-            contact.wechatSearchName.equals(target, ignoreCase = true) ||
+            (contact.wechatId.isNotBlank() && contact.wechatId.equals(target, ignoreCase = true)) ||
+                (contact.wechatSearchName.isNotBlank() && contact.wechatSearchName.equals(target, ignoreCase = true)) ||
                 (contact.wechatBackupName.isNotBlank() &&
                     contact.wechatBackupName.equals(target, ignoreCase = true)) ||
                 contact.displayName.equals(target, ignoreCase = true)

@@ -6,10 +6,13 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
 import com.qingxiang.launcher.data.prefs.FontScaleLevel
 import com.qingxiang.launcher.data.prefs.ThemeMode
@@ -72,7 +75,21 @@ private val HighContrastDarkColorScheme = darkColorScheme(
     outline = Color(0xFF4B5563)
 )
 
-val LocalFontMultiplier = staticCompositionLocalOf { 1.18f }
+/** Clean, compact modern typography specifically for Guardian Admin Console (neutralizes 1.3x senior scale). */
+private val AdminCompactTypography = Typography(
+    displayLarge = TextStyle(fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold),
+    headlineLarge = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold),
+    headlineMedium = TextStyle(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold),
+    titleLarge = TextStyle(fontSize = 17.sp, lineHeight = 23.sp, fontWeight = FontWeight.Bold),
+    titleMedium = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
+    bodyLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
+    bodyMedium = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
+    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Normal),
+    labelLarge = TextStyle(fontSize = 13.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold),
+    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
+)
+
+val LocalFontMultiplier = staticCompositionLocalOf { 1.15f }
 
 fun buildSeniorTypography(scale: Float): Typography {
     return Typography(
@@ -129,10 +146,37 @@ fun QingxiangTheme(
         ThemeMode.WARM_LIGHT -> WarmLightColorScheme
         ThemeMode.HIGH_CONTRAST_DARK -> HighContrastDarkColorScheme
     }
+    val typography = remember(fontScale) { buildSeniorTypography(fontScale.multiplier) }
     CompositionLocalProvider(LocalFontMultiplier provides fontScale.multiplier) {
         MaterialTheme(
             colorScheme = colors,
-            typography = buildSeniorTypography(fontScale.multiplier),
+            typography = typography,
+            content = content
+        )
+    }
+}
+
+/**
+ * Normalizes Android system fontScale back to 1.0f inside the Guardian Admin Console
+ * so children get a crisp, dense, fast management UI even when the phone uses 1.3x senior system font.
+ */
+@Composable
+fun AdminCompactTheme(
+    themeMode: ThemeMode,
+    content: @Composable () -> Unit
+) {
+    val colors = when (themeMode) {
+        ThemeMode.WARM_LIGHT -> WarmLightColorScheme
+        ThemeMode.HIGH_CONTRAST_DARK -> HighContrastDarkColorScheme
+    }
+    val currentDensity = LocalDensity.current
+    val normalizedDensity = remember(currentDensity.density) {
+        Density(density = currentDensity.density, fontScale = 1.0f)
+    }
+    CompositionLocalProvider(LocalDensity provides normalizedDensity) {
+        MaterialTheme(
+            colorScheme = colors,
+            typography = AdminCompactTypography,
             content = content
         )
     }

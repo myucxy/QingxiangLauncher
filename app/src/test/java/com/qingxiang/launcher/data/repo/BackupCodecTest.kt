@@ -44,6 +44,7 @@ class BackupCodecTest {
                 id = 1,
                 displayName = "大儿子",
                 phoneNumber = "13800138000",
+                wechatId = "zhangxiaoming_wx",
                 wechatSearchName = "张小明",
                 wechatBackupName = "Ming",
                 avatarPath = "/data/user/0/com.qingxiang.launcher/files/avatars/secret.jpg",
@@ -73,6 +74,7 @@ class BackupCodecTest {
         assertEquals(false, imported.tts.speakPhoneIncoming)
         assertEquals(1, imported.contacts.size)
         assertEquals("大儿子", imported.contacts.first().displayName)
+        assertEquals("zhangxiaoming_wx", imported.contacts.first().wechatId)
         assertEquals("Ming", imported.contacts.first().wechatBackupName)
         assertEquals(1, imported.whitelistApps.size)
         assertEquals("com.tencent.mm", imported.whitelistApps.first().packageName)

@@ -19,6 +19,7 @@ import kotlinx.serialization.json.Json
 data class BackupContactItem(
     val displayName: String,
     val phoneNumber: String = "",
+    val wechatId: String = "",
     val wechatSearchName: String = "",
     val wechatBackupName: String = "",
     val avatarBgColor: Long = 0xFF1B6B4AL,
@@ -87,6 +88,7 @@ object BackupCodec {
                 BackupContactItem(
                     displayName = it.displayName,
                     phoneNumber = it.phoneNumber,
+                    wechatId = it.wechatId,
                     wechatSearchName = it.wechatSearchName,
                     wechatBackupName = it.wechatBackupName,
                     avatarBgColor = it.avatarBgColor,

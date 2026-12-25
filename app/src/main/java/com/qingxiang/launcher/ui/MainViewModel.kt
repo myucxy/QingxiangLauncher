@@ -19,6 +19,9 @@ import com.qingxiang.launcher.core.rom.RomHelper
 import com.qingxiang.launcher.core.tts.NightDndPolicy
 import com.qingxiang.launcher.core.tts.TtsEngineStatus
 import com.qingxiang.launcher.core.tts.TtsManager
+import com.qingxiang.launcher.core.update.InstallLaunchResult
+import com.qingxiang.launcher.core.update.ManualUpdateUiState
+import com.qingxiang.launcher.core.update.RemoteReleaseInfo
 import com.qingxiang.launcher.core.wechat.WeChatRuleConfig
 import com.qingxiang.launcher.data.db.BlockLogEntity
 import com.qingxiang.launcher.data.db.CallActionType
@@ -84,6 +87,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _maintenanceRemainingSec = MutableStateFlow(0L)
     val maintenanceRemainingSec: StateFlow<Long> = _maintenanceRemainingSec.asStateFlow()
+
+    private val _manualUpdateState = MutableStateFlow<ManualUpdateUiState>(ManualUpdateUiState.Idle)
+    val manualUpdateState: StateFlow<ManualUpdateUiState> = _manualUpdateState.asStateFlow()
+
+    val installedCertFingerprint: String by lazy {
+        app.manualUpdateManager.getInstalledSigningCertShortFingerprint()
+    }
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
@@ -301,12 +311,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun quickAddContact(displayName: String, wechatName: String, phone: String) {
+    fun quickAddContact(displayName: String, wechatId: String, wechatName: String, phone: String) {
         viewModelScope.launch {
             val nextOrder = contacts.value.size
             db.familyContactDao().insert(
                 FamilyContactEntity(
                     displayName = displayName,
+                    wechatId = wechatId,
                     wechatSearchName = wechatName,
                     phoneNumber = phone,
                     sortOrder = nextOrder
@@ -568,7 +579,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 app.lunarisSeniorOptimizer.applyRootOptimizations(
                     options = options,
                     existingBackup = existingBackup,
-                    privateDnsHost = currentGuard.rootPrivateDnsHost.ifBlank { "dns.adguard-dns.com" },
+                    privateDnsHost = currentGuard.rootPrivateDnsHost.ifBlank { "dns.alidns.com" },
                     candidatePackagesToSilence = candidates,
                     whitelistedPackages = whitelisted,
                     dpcAntiLostApplied = dpcApplied
@@ -623,6 +634,79 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             emitMessage(msgs.joinToString("；").ifBlank { "已清除优化记录" })
         }
+    }
+
+    fun checkManualUpdate() {
+        val current = _manualUpdateState.value
+        if (current is ManualUpdateUiState.Checking || current is ManualUpdateUiState.Downloading) return
+        viewModelScope.launch {
+            _manualUpdateState.value = ManualUpdateUiState.Checking
+            app.manualUpdateManager.checkLatestReleaseManually()
+                .onSuccess { release ->
+                    _manualUpdateState.value = if (release.isNewerThanCurrent) {
+                        ManualUpdateUiState.UpdateAvailable(release)
+                    } else {
+                        ManualUpdateUiState.UpToDate(release.tagName)
+                    }
+                }
+                .onFailure { ex ->
+                    _manualUpdateState.value = ManualUpdateUiState.Error(ex.message ?: "检查更新失败")
+                }
+        }
+    }
+
+    fun downloadAndVerifyManualUpdate(release: RemoteReleaseInfo) {
+        val current = _manualUpdateState.value
+        if (current is ManualUpdateUiState.Checking || current is ManualUpdateUiState.Downloading) return
+        viewModelScope.launch {
+            _manualUpdateState.value = ManualUpdateUiState.Downloading(0)
+            app.manualUpdateManager.downloadAndVerifyRelease(release) { pct ->
+                _manualUpdateState.value = ManualUpdateUiState.Downloading(pct)
+            }.onSuccess { ready ->
+                _manualUpdateState.value = ready
+                emitMessage("安装包签名与完整性校验通过，请点击安装")
+            }.onFailure { ex ->
+                _manualUpdateState.value = ManualUpdateUiState.Error(ex.message ?: "下载或校验失败")
+            }
+        }
+    }
+
+    fun verifyLocalApkForManualUpdate(uri: Uri) {
+        val current = _manualUpdateState.value
+        if (current is ManualUpdateUiState.Checking || current is ManualUpdateUiState.Downloading) return
+        viewModelScope.launch {
+            _manualUpdateState.value = ManualUpdateUiState.Checking
+            app.manualUpdateManager.importAndVerifyLocalApk(uri)
+                .onSuccess { ready ->
+                    _manualUpdateState.value = ready
+                    emitMessage("本地安装包安全校验通过")
+                }
+                .onFailure { ex ->
+                    _manualUpdateState.value = ManualUpdateUiState.Error(ex.message ?: "本地安装包未通过安全校验")
+                }
+        }
+    }
+
+    fun installVerifiedManualUpdate(apkFile: File) {
+        viewModelScope.launch {
+            // Auto-open a brief 3-minute maintenance window if guard/DPC would otherwise block the installer
+            val status = app.guardCoordinator.refreshStatus(probeRoot = false)
+            if (!status.isInMaintenance && (status.accessibilityEnabled || status.isDeviceOwner)) {
+                app.guardCoordinator.enterMaintenanceMode(3)
+            }
+            when (app.manualUpdateManager.launchSystemPackageInstaller(apkFile)) {
+                InstallLaunchResult.LAUNCHED -> Unit
+                InstallLaunchResult.NEED_UNKNOWN_SOURCES_PERMISSION ->
+                    emitMessage("请先授予“允许安装来自此来源的应用”权限，返回后再点击安装")
+                InstallLaunchResult.FAILED ->
+                    emitMessage("无法调起系统安装器，请检查安装权限或重试")
+            }
+        }
+    }
+
+    fun resetManualUpdateState() {
+        app.manualUpdateManager.cleanupUpdateCache()
+        _manualUpdateState.value = ManualUpdateUiState.Idle
     }
 
     fun clearBlockLogs() {
@@ -690,6 +774,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 FamilyContactEntity(
                                     displayName = c.displayName,
                                     phoneNumber = c.phoneNumber,
+                                    wechatId = c.wechatId,
                                     wechatSearchName = c.wechatSearchName,
                                     wechatBackupName = c.wechatBackupName,
                                     avatarBgColor = c.avatarBgColor,
