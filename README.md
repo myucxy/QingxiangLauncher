@@ -1,17 +1,114 @@
 # 清享桌面（Qingxiang Launcher）
 
-面向中国家庭长辈的**纯本地、零广告、防误触、防非法安装**安卓适老化桌面与安全守护应用。
+面向中国家庭长辈的**纯本地、零广告、防误触、防非法安装**安卓适老化桌面与三级安全守护应用。
+
+> 正式版 APK 下载与校验摘要请前往 [GitHub Releases](https://github.com/myucxy/QingxiangLauncher/releases)（最新正式版：`v1.0.2`）。
+
+---
+
+## 界面总览（真机全页面实拍）
+
+### 1. 老人端界面与隐藏入口
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/01-lockscreen.png" width="240" alt="适老化青绿山水锁屏" /><br />
+      <b>适老化护眼锁屏</b><br />
+      <sub>高对比大字时间 · 青绿山水护眼留白</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/02-home-light.png" width="240" alt="老人极简大字白名单主屏" /><br />
+      <b>极简大字白名单主屏</b><br />
+      <sub>12小时上午/下午 · 农历 · 单行状态胶囊 · 隐藏应用抽屉</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/02b-pin-lock.png" width="240" alt="隐藏子女管理 PIN 锁" /><br />
+      <b>隐藏子女后台入口</b><br />
+      <sub>连点顶部时间 5 次 · 6 位 PIN + 恢复口令</sub>
+    </td>
+  </tr>
+</table>
+
+### 2. 子女管理后台：亲友、白名单与显示语音
+
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/03-admin-contacts.png" width="200" alt="亲友管理页" /><br />
+      <b>亲友管理页</b><br />
+      <sub>无亲友时主屏自动隐藏亲友栏</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/03b-admin-add-contact.png" width="200" alt="添加亲友卡片弹窗" /><br />
+      <b>添加亲友卡片</b><br />
+      <sub>大头像裁剪 · 唯一微信号防改昵称失效</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/04-admin-whitelist.png" width="200" alt="桌面白名单应用勾选" /><br />
+      <b>应用白名单管理</b><br />
+      <sub>仅勾选应用显示在桌面，支持改名</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/05-admin-display-top.png" width="200" alt="老人桌面显示与布局设置" /><br />
+      <b>显示与布局设置</b><br />
+      <sub>大字/配色/12h/滑动方式/栏目顺序</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/06-admin-tts-bottom.png" width="200" alt="语音播报与来电提醒设置" /><br />
+      <b>语音播报与来电提醒</b><br />
+      <sub>点击/电话/微信来电播报 · 防诈骗 · 夜间免打扰</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/07-admin-guard-top.png" width="200" alt="防护总览与 LunarisAOSP 专属优化" /><br />
+      <b>防护总览与专属优化</b><br />
+      <sub>三级状态一眼可见 · LunarisAOSP 一键适老化</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/08a-admin-l1-l2.png" width="200" alt="防跑流量与 L1/L2 防护" /><br />
+      <b>防跑流量与 L1/L2 防护</b><br />
+      <sub>始终关闭移动数据 · 拦安装器/广告下载</sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/08b-admin-l3-root.png" width="200" alt="L2 DPC 与 L3 Root 自动自愈守护" /><br />
+      <b>L2 DPC 与 L3 Root 自愈</b><br />
+      <sub>Root 掉权自动自愈 · 私人 DNS · 冻结广告源</sub>
+    </td>
+  </tr>
+</table>
+
+### 3. 机型权限体检、配置备份与安全手动升级
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/09a-admin-rom-health.png" width="240" alt="机型权限体检网格" /><br />
+      <b>国产/类原生机型权限体检</b><br />
+      <sub>6 项核心权限 2×3 网格一眼排查与直达设置</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/09-admin-guard-bottom.png" width="240" alt="配置备份与加固版手动升级" /><br />
+      <b>配置备份与加固版手动升级</b><br />
+      <sub>严禁自动升级 · 强制校验包名/防降级/SHA-256/同源签名</sub>
+    </td>
+  </tr>
+</table>
+
+---
 
 ## 核心特性
 
 1. **极简大字白名单桌面**：三档超大字体 + 暖白/深黑高对比度配色，800ms 全局防手抖双击；支持 12 小时（带上午/下午）或 24 小时时钟、单行紧凑电量/Wi-Fi 状态胶囊、亲友/应用栏目顺序可配（无亲友时自动隐藏）、上下滚动或左右翻页切换；严格仅显示子女勾选的白名单应用，彻底隐藏“所有应用抽屉”。
-2. **亲友大头像一键通**：支持上传相册高清大头像（裁剪保存至 App 私有目录，相册删图不丢失）、自由修改桌面显示称呼，支持优先填写**唯一微信号**（好友改昵称不失效）及备注/备选名兜底，一键直拨 **微信视频 / 微信语音 / 普通电话**。
-3. **点击与来电全语音播报（独立开关）**：支持点击卡片/应用/时间朗读、普通电话来电播报（含陌生号码防诈骗提醒）、微信语音/视频来电称呼播报，接听/挂断即停，支持夜间免打扰。
-4. **三级安全防护协同（无障碍 + Device Owner + Root）**：
-   - **L1 无障碍防护（免电脑）**：拦截小米/OPPO/一加/真我/vivo/原生系统安装器与诱导 APK 下载弹窗，自动跳过开屏广告，支持拦截日志审计与自定义 JSON 规则；
+2. **亲友大头像一键通**：支持上传相册/拍照高清大头像（裁剪保存至 App 私有目录，相册删图不丢失）、自由修改桌面显示称呼，支持优先填写**唯一微信号**（好友改昵称不失效）及备注/备选名兜底，一键直拨 **微信视频 / 微信语音 / 普通电话**。
+3. **点击与来电全语音播报（独立开关）**：支持点击卡片/应用/顶部时间朗读（含农历）、普通电话来电播报（含陌生号码防诈骗提醒）、微信语音/视频来电称呼播报，接听/挂断即停，支持夜间免打扰；内置针对 Sherpa-ONNX 等离线神经网络 TTS 的短句韵律规范化。
+4. **三级安全防护协同 + 自动掉权自愈（无障碍 + Device Owner + Root）**：
+   - **L1 无障碍防护（免电脑）**：拦截小米/OPPO/一加/真我/vivo/原生系统安装器、第三方应用商店（含应用宝等）诱导安装与网页下载弹窗，自动跳过开屏广告，支持拦截审计日志与自定义 JSON 规则；
    - **L2 Device Owner（ADB 激活）**：底层锁死应用安装、未知来源侧载与误卸载，一键隐藏预装广告商店与快应用；
-   - **L3 Root 超级防护**：内置系统核心组件防误冻白名单、静默冻结广告源、一键写入无障碍/通知监听/默认桌面防杀保活、全机私人 DNS 去广告；
-   - **限时维护模式**：子女输入 6 位 PIN 码可临时放行 5/10/20 分钟用于升级微信，到期（含重启）自动重锁。
+   - **L3 Root 超级防护与自动自愈**：自动识别记忆 KernelSU/Magisk Root 权限，在重启、升级、返回桌面或定期巡检时自动静默修复掉落的无障碍/通知权/默认桌面/电话权限/电池白名单与冻结广告源；
+   - **防跑流量保护（移动数据管控）**：支持默认始终关闭移动数据并锁定移动网络开关，防止老人离开 Wi-Fi 误耗高额流量（正常拨打电话与收发短信不受影响）；
+   - **限时维护模式**：子女输入 6 位 PIN 码可临时放行 5/10/20 分钟用于升级软件，到期（含重启）自动重锁。
 5. **零自动更新与安全手动升级（隐私加固）**：日常零后台联网、零商业广告、零追踪、**彻底禁止自动检测与静默升级**；仅允许家人输入 6 位 PIN 进入子女管理后台后，手动检测官方 GitHub HTTPS Release 或导入本地 APK，并在安装前强制校验包名、防降级版本号、SHA-256 摘要及同源数字签名证书。
 
 ## 编译与打包
@@ -33,10 +130,10 @@
 
 ## LunarisAOSP (Android 15/16) 专属一键适老化优化
 
-当系统被准确识别为 **LunarisAOSP** 时，子女管理后台的【防护体检】页会自动显示 **「LunarisAOSP 专属适老化一键优化」** 卡片（非 LunarisAOSP 机型自动隐藏），支持一键应用并自动备份原始参数（随时一键还原）：
+当系统被准确识别为 **LunarisAOSP** 时，子女管理后台的【防护升级】页会自动显示 **「LunarisAOSP 专属适老化优化」** 卡片（非 LunarisAOSP 机型自动隐藏），支持一键应用并自动备份原始参数（随时一键还原）：
 - 全局系统大字（1.3x）+ 全局粗体 + 1 秒防手抖长按 + 2 分钟息屏 + 锁定竖屏 + 减弱动画
-- 自动切换传统三键导航 + 精简下拉快捷磁贴仅留手电筒（防误点飞行模式/勿扰）
-- 微信 + 清享桌面双防休眠保活 + 解锁 Android 15/16 受限制设置 + 私人 DNS 去广告 + Device Owner 防失联锁
+- 自动切换传统三键导航并将**返回键放右侧** + 精简下拉快捷磁贴仅留手电筒（防误点飞行模式/勿扰）
+- 微信 + 清享桌面 + 离线 TTS 防休眠保活 + 解锁 Android 15/16 受限制设置 + 国内 Wi-Fi 204 连通性修复 + Device Owner 防失联锁
 
 免 Root 的 LunarisAOSP 设备也可连电脑运行一键脚本：
 ```powershell
