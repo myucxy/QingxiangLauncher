@@ -4,8 +4,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.qingxiang.launcher.QingxiangApp
@@ -28,6 +30,7 @@ class MaintenanceRelockWorker(
 
     companion object {
         private const val UNIQUE_WORK_NAME = "qingxiang_maintenance_relock"
+        private const val PERIODIC_HEAL_WORK_NAME = "qingxiang_periodic_guard_heal"
 
         fun scheduleRelock(context: Context, delayMs: Long) {
             val safeDelay = delayMs.coerceAtLeast(1_000L)
@@ -40,6 +43,18 @@ class MaintenanceRelockWorker(
 
         fun cancelRelock(context: Context) {
             WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+        }
+
+        /** Lightweight periodic health watchdog (every 6h) to auto-heal dropped Root/DPC guards. */
+        fun schedulePeriodicSelfHeal(context: Context) {
+            val request = PeriodicWorkRequestBuilder<MaintenanceRelockWorker>(6L, TimeUnit.HOURS)
+                .build()
+            WorkManager.getInstance(context.applicationContext)
+                .enqueueUniquePeriodicWork(
+                    PERIODIC_HEAL_WORK_NAME,
+                    ExistingPeriodicWorkPolicy.KEEP,
+                    request
+                )
         }
     }
 }

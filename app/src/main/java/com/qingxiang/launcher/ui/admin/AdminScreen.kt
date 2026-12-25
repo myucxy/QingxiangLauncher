@@ -183,6 +183,7 @@ fun AdminScreen(
     onToggleDpcHideRiskApp: (String, Boolean) -> Unit,
     onClearDpcOwner: () -> Unit,
     onApplyRootKeepAlive: () -> Unit,
+    onToggleRootAutoHeal: (Boolean) -> Unit,
     onToggleRootFreezePkg: (String, Boolean) -> Unit,
     onToggleRootPrivateDns: (Boolean, String) -> Unit,
     onApplyLunarisOptimization: (LunarisOptimizationOptions) -> Unit,
@@ -208,7 +209,7 @@ fun AdminScreen(
         var isAddingContact by remember { mutableStateOf(false) }
 
         LaunchedEffect(Unit) {
-            onRefreshGuardStatus(false)
+            onRefreshGuardStatus(!guardStatus.rootProbed)
             onRefreshInstalledApps()
         }
 
@@ -237,7 +238,7 @@ fun AdminScreen(
                     },
                     actions = {
                         IconButton(onClick = {
-                            onRefreshGuardStatus(false)
+                            onRefreshGuardStatus(true)
                             onRefreshInstalledApps()
                             onShowMessage("已刷新权限与应用状态")
                         }) {
@@ -320,6 +321,7 @@ fun AdminScreen(
                         onToggleDpcHideRiskApp = onToggleDpcHideRiskApp,
                         onClearDpcOwner = onClearDpcOwner,
                         onApplyRootKeepAlive = onApplyRootKeepAlive,
+                        onToggleRootAutoHeal = onToggleRootAutoHeal,
                         onToggleRootFreezePkg = onToggleRootFreezePkg,
                         onToggleRootPrivateDns = onToggleRootPrivateDns,
                         onApplyLunarisOptimization = onApplyLunarisOptimization,
@@ -1220,6 +1222,7 @@ private fun GuardAndHealthTab(
     onToggleDpcHideRiskApp: (String, Boolean) -> Unit,
     onClearDpcOwner: () -> Unit,
     onApplyRootKeepAlive: () -> Unit,
+    onToggleRootAutoHeal: (Boolean) -> Unit,
     onToggleRootFreezePkg: (String, Boolean) -> Unit,
     onToggleRootPrivateDns: (Boolean, String) -> Unit,
     onApplyLunarisOptimization: (LunarisOptimizationOptions) -> Unit,
@@ -1414,11 +1417,13 @@ private fun GuardAndHealthTab(
         item(key = "l3_root_card") {
             L3RootCard(
                 guardStatus = guardStatus,
+                rootAutoHealEnabled = guard.rootAutoHealEnabled,
                 initialDnsHost = guard.rootPrivateDnsHost,
                 rootFrozenPackages = guard.rootFrozenPackages,
                 sortedRiskApps = sortedRiskApps,
                 onProbeRoot = onProbeRoot,
                 onApplyRootKeepAlive = onApplyRootKeepAlive,
+                onToggleRootAutoHeal = onToggleRootAutoHeal,
                 onToggleRootPrivateDns = onToggleRootPrivateDns,
                 onToggleRootFreezePkg = onToggleRootFreezePkg
             )
@@ -2340,11 +2345,13 @@ private fun L2DpcCard(
 @Composable
 private fun L3RootCard(
     guardStatus: GuardStatusSnapshot,
+    rootAutoHealEnabled: Boolean,
     initialDnsHost: String,
     rootFrozenPackages: Set<String>,
     sortedRiskApps: List<ProtectedPackages.RiskAppCandidate>,
     onProbeRoot: () -> Unit,
     onApplyRootKeepAlive: () -> Unit,
+    onToggleRootAutoHeal: (Boolean) -> Unit,
     onToggleRootPrivateDns: (Boolean, String) -> Unit,
     onToggleRootFreezePkg: (String, Boolean) -> Unit
 ) {
@@ -2381,11 +2388,17 @@ private fun L3RootCard(
                 modifier = Modifier.fillMaxWidth()
             ) { Text("检测并申请 Root (su) 权限") }
         } else {
+            SwitchRow(
+                title = "Root 自动守护与掉权自愈",
+                subtitle = "重启、升级或系统杀后台导致无障碍/通知权/默认桌面/电话权限/电池白名单掉落时，自动静默修复（维护期自动暂停）",
+                checked = rootAutoHealEnabled,
+                onCheckedChange = onToggleRootAutoHeal
+            )
             Button(
                 contentPadding = CompactButtonPadding,
                 onClick = onApplyRootKeepAlive,
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("一键 Root 防杀保活（无障碍/通知/默认桌面）") }
+            ) { Text("立即执行一次 Root 全面防杀保活") }
 
             OutlinedTextField(
                 value = dnsInput,

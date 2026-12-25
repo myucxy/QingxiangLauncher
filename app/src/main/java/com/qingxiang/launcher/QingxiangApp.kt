@@ -4,6 +4,7 @@ import android.app.Application
 import com.qingxiang.launcher.core.call.IncomingCallCoordinator
 import com.qingxiang.launcher.core.call.PhoneDialer
 import com.qingxiang.launcher.core.guard.GuardCoordinator
+import com.qingxiang.launcher.core.guard.MaintenanceRelockWorker
 import com.qingxiang.launcher.core.guard.dpc.DpcPolicyController
 import com.qingxiang.launcher.core.guard.root.RootPolicyController
 import com.qingxiang.launcher.core.rom.LunarisSeniorOptimizer
@@ -80,6 +81,7 @@ class QingxiangApp : Application() {
         appScope.launch {
             guardCoordinator.reconcileMaintenanceState()
         }
+        MaintenanceRelockWorker.schedulePeriodicSelfHeal(this)
     }
 
     override fun onTerminate() {

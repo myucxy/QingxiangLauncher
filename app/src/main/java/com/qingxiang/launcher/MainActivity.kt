@@ -206,6 +206,7 @@ class MainActivity : ComponentActivity() {
                                         onToggleDpcHideRiskApp = viewModel::toggleDpcHideRiskApp,
                                         onClearDpcOwner = viewModel::clearDpcOwner,
                                         onApplyRootKeepAlive = viewModel::applyRootKeepAlive,
+                                        onToggleRootAutoHeal = viewModel::toggleRootAutoHeal,
                                         onToggleRootFreezePkg = viewModel::toggleRootFreezePackage,
                                         onToggleRootPrivateDns = viewModel::toggleRootPrivateDns,
                                         onApplyLunarisOptimization = viewModel::applyLunarisSeniorOptimization,

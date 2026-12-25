@@ -495,6 +495,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleRootAutoHeal(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateGuardSettings { it.copy(rootAutoHealEnabled = enabled) }
+            if (enabled) {
+                app.guardCoordinator.refreshStatus(probeRoot = true)
+                emitMessage("已开启 Root 自动守护与掉权自愈")
+            } else {
+                emitMessage("已关闭 Root 自动守护自愈")
+            }
+        }
+    }
+
     fun applyRootKeepAlive() {
         viewModelScope.launch {
             app.guardCoordinator.rootController.applySelfProtectionAndKeepAlive()

@@ -1,19 +1,25 @@
 package com.qingxiang.launcher.core.guard
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import com.qingxiang.launcher.core.accessibility.QingxiangAccessibilityService
 import com.qingxiang.launcher.core.call.WeChatCallNotificationListener
 import com.qingxiang.launcher.core.guard.dpc.DpcPolicyController
 import com.qingxiang.launcher.core.guard.root.RootPolicyController
+import com.qingxiang.launcher.core.rom.RomHelper
 import com.qingxiang.launcher.data.prefs.SettingsRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 enum class PrivilegeTier(val label: String) {
     ROOT("Root 超级防护"),
@@ -63,12 +69,33 @@ class GuardCoordinator(
     private val _status = MutableStateFlow(GuardStatusSnapshot())
     val status: StateFlow<GuardStatusSnapshot> = _status.asStateFlow()
 
+    private val healMutex = Mutex()
+    private val processStartedElapsedMs: Long = SystemClock.elapsedRealtime()
+    @Volatile
+    private var lastAutoHealElapsedMs: Long = 0L
+
     suspend fun refreshStatus(probeRoot: Boolean = false): GuardStatusSnapshot {
         val currentSettings = settingsRepository.getCurrent()
         val now = System.currentTimeMillis()
         val prev = _status.value
-        val isRoot = if (probeRoot) rootController.isRootAvailable() else prev.isRootAvailable
-        val rootProbed = prev.rootProbed || probeRoot
+        val shouldProbeRoot = probeRoot || (!prev.rootProbed && currentSettings.guard.rootPreviouslyGranted)
+        val isRoot = if (shouldProbeRoot) rootController.isRootAvailable() else prev.isRootAvailable
+        val rootProbed = prev.rootProbed || shouldProbeRoot
+
+        if (isRoot && !currentSettings.guard.rootPreviouslyGranted) {
+            settingsRepository.updateGuardSettings { it.copy(rootPreviouslyGranted = true) }
+        }
+
+        if (isRoot && currentSettings.isSetupCompleted &&
+            currentSettings.guard.rootAutoHealEnabled &&
+            !currentSettings.guard.isInMaintenance(now)
+        ) {
+            autoHealWithRootLocked(
+                isRootAvailable = true,
+                allowZombieRebind = true,
+                reapplyFrozenPackages = emptySet()
+            )
+        }
 
         val snapshot = GuardStatusSnapshot(
             accessibilitySettingEnabled = isAccessibilitySettingEnabled(),
@@ -144,22 +171,87 @@ class GuardCoordinator(
     }
 
     /**
-     * Reconciles persisted maintenance timestamp after app restart or phone reboot.
+     * Reconciles persisted maintenance timestamp and auto-heals Root / DPC guards
+     * after app cold start, package update, phone reboot, or periodic watchdog check.
      */
     suspend fun reconcileMaintenanceState() {
-        val guard = settingsRepository.getCurrent().guard
+        val current = settingsRepository.getCurrent()
+        val guard = current.guard
         val now = System.currentTimeMillis()
+        val isInActiveMaintenance: Boolean
         if (guard.maintenanceUntilEpochMs > 0L) {
             val remainingSec = guard.remainingMaintenanceSeconds(now)
             if (remainingSec <= 0L) {
                 exitMaintenanceModeAndRelock()
+                isInActiveMaintenance = false
             } else {
                 MaintenanceRelockWorker.scheduleRelock(context, remainingSec * 1_000L)
+                isInActiveMaintenance = true
             }
-        } else if (dpcController.isDeviceOwner()) {
-            dpcController.applyHardLockdown()
+        } else {
+            isInActiveMaintenance = false
+            if (dpcController.isDeviceOwner()) {
+                dpcController.applyHardLockdown()
+            }
         }
-        refreshStatus(probeRoot = false)
+
+        val shouldProbeRoot = guard.rootPreviouslyGranted
+        val isRoot = if (shouldProbeRoot) rootController.isRootAvailable() else _status.value.isRootAvailable
+        if (isRoot && current.isSetupCompleted && guard.rootAutoHealEnabled && !isInActiveMaintenance) {
+            autoHealWithRootLocked(
+                isRootAvailable = true,
+                allowZombieRebind = false,
+                reapplyFrozenPackages = guard.rootFrozenPackages
+            )
+        }
+        refreshStatus(probeRoot = shouldProbeRoot)
+    }
+
+    /**
+     * Automatically heals dropped Accessibility / NotificationListener / Default Home /
+     * Battery Whitelist / Core Phone Permissions via Root (throttled to at most once every 30s).
+     */
+    private suspend fun autoHealWithRootLocked(
+        isRootAvailable: Boolean,
+        allowZombieRebind: Boolean,
+        reapplyFrozenPackages: Set<String>
+    ): Boolean {
+        if (!isRootAvailable) return false
+        return healMutex.withLock {
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val a11ySetting = isAccessibilitySettingEnabled()
+            val a11yRunning = QingxiangAccessibilityService.instance != null
+            val isZombie = a11ySetting && !a11yRunning && allowZombieRebind &&
+                (nowElapsed - processStartedElapsedMs > 6_000L)
+            val notifOk = isNotificationListenerEnabled()
+            val homeOk = isDefaultHomeLauncher()
+            val batteryOk = RomHelper.isIgnoringBatteryOptimizations(context)
+            val phonePermsOk = hasAllCorePhonePermissions()
+            val needsPermissionHeal = !a11ySetting || isZombie || !notifOk || !homeOk || !batteryOk || !phonePermsOk
+
+            if (!needsPermissionHeal && reapplyFrozenPackages.isEmpty()) {
+                return@withLock false
+            }
+            if (lastAutoHealElapsedMs > 0L && (nowElapsed - lastAutoHealElapsedMs) < 30_000L && reapplyFrozenPackages.isEmpty()) {
+                return@withLock false
+            }
+            lastAutoHealElapsedMs = nowElapsed
+
+            if (needsPermissionHeal) {
+                rootController.applySelfProtectionAndKeepAlive(rebindZombieAccessibility = isZombie)
+            }
+            for (pkg in reapplyFrozenPackages) {
+                rootController.freezePackage(pkg)
+            }
+            true
+        }
+    }
+
+    private fun hasAllCorePhonePermissions(): Boolean {
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
     }
 
     fun isAccessibilitySettingEnabled(): Boolean {

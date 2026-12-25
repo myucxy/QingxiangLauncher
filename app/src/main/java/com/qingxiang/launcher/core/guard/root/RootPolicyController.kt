@@ -43,10 +43,13 @@ class RootPolicyController(
     }
 
     /**
-     * Grants Accessibility, NotificationListener, Battery Whitelist, and Default Home (including Android 10+ Home Role)
-     * via Root without clobbering existing accessibility services and with strict token validation.
+     * Grants Accessibility, NotificationListener, Battery Whitelist, Core Phone Permissions,
+     * and Default Home (including Android 10+ Home Role) via Root without clobbering existing
+     * accessibility services and with strict token validation.
      */
-    suspend fun applySelfProtectionAndKeepAlive(): Result<String> {
+    suspend fun applySelfProtectionAndKeepAlive(
+        rebindZombieAccessibility: Boolean = false
+    ): Result<String> {
         if (!ProtectedPackages.isValidPackageName(appPackageName)) {
             return Result.failure(IllegalArgumentException("非法应用包名"))
         }
@@ -80,25 +83,39 @@ class RootPolicyController(
 
         val notifComponent = "$appPackageName/${WeChatCallNotificationListener::class.java.name}"
 
-        val commands = listOf(
+        val commands = buildList {
             // Unlock Android 13-16 Restricted Settings & unrestricted background execution (LunarisAOSP / AOSP)
-            "appops set $appPackageName ACCESS_RESTRICTED_SETTINGS allow",
-            "cmd appops set $appPackageName RUN_ANY_IN_BACKGROUND allow",
-            "settings put secure enabled_accessibility_services $mergedA11y",
-            "settings put secure accessibility_enabled 1",
-            "cmd notification allow_listener $notifComponent",
-            "dumpsys deviceidle whitelist +$appPackageName",
-            "cmd role add-role-holder --user 0 android.app.role.HOME $appPackageName",
-            "cmd package set-home-activity $appPackageName/.MainActivity"
-        )
+            add("appops set $appPackageName ACCESS_RESTRICTED_SETTINGS allow")
+            add("cmd appops set $appPackageName RUN_ANY_IN_BACKGROUND allow")
+            // Keep core phone/caller-ID runtime permissions granted against Android auto-revoke
+            add("pm grant $appPackageName android.permission.CALL_PHONE")
+            add("pm grant $appPackageName android.permission.READ_PHONE_STATE")
+            add("pm grant $appPackageName android.permission.READ_CALL_LOG")
+            add("pm grant $appPackageName android.permission.READ_CONTACTS")
+            if (rebindZombieAccessibility) {
+                add("settings put secure accessibility_enabled 0")
+            }
+            add("settings put secure enabled_accessibility_services $mergedA11y")
+            add("settings put secure accessibility_enabled 1")
+            add("cmd notification allow_listener $notifComponent")
+            add("dumpsys deviceidle whitelist +$appPackageName")
+            add("cmd role add-role-holder --user 0 android.app.role.HOME $appPackageName")
+            add("cmd package set-home-activity $appPackageName/.MainActivity")
+            // Keep offline Sherpa-ONNX TTS background playback alive if installed (optional)
+            add("dumpsys deviceidle whitelist +com.k2fsa.sherpa.onnx.tts.engine")
+            add("cmd appops set com.k2fsa.sherpa.onnx.tts.engine RUN_ANY_IN_BACKGROUND allow")
+            add("cmd appops set com.k2fsa.sherpa.onnx.tts.engine PLAY_AUDIO allow")
+        }
 
         val failures = mutableListOf<String>()
         for (cmd in commands) {
             val r = shell.execRoot(cmd)
-            // Optional compatibility commands vary slightly across Android 10 vs Android 15/16 ROMs
+            // Optional compatibility commands vary slightly across Android 10 vs Android 15/16 ROMs or optional packages
             val isOptionalCompat = cmd.startsWith("cmd package set-home-activity") ||
                 cmd.startsWith("appops set") ||
-                cmd.startsWith("cmd appops set")
+                cmd.startsWith("cmd appops set") ||
+                cmd.startsWith("pm grant") ||
+                cmd.contains("com.k2fsa.sherpa.onnx.tts.engine")
             if (!r.isSuccess && !isOptionalCompat) {
                 failures.add("${cmd.substringBefore(' ')}: ${r.stderr.ifBlank { "code=${r.exitCode}" }}")
             }

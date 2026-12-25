@@ -97,6 +97,19 @@ class RootPolicyControllerTest {
         assertTrue(fakeShell.executedCommands.any { it.contains("appops set com.qingxiang.launcher ACCESS_RESTRICTED_SETTINGS allow") })
         assertTrue(fakeShell.executedCommands.any { it.contains("cmd appops set com.qingxiang.launcher RUN_ANY_IN_BACKGROUND allow") })
         assertTrue(fakeShell.executedCommands.any { it.contains("cmd role add-role-holder --user 0 android.app.role.HOME com.qingxiang.launcher") })
+        assertTrue(fakeShell.executedCommands.any { it.contains("pm grant com.qingxiang.launcher android.permission.CALL_PHONE") })
+    }
+
+    @Test
+    fun `zombie accessibility rebind resets accessibility_enabled to 0 before re-enabling`() = runTest {
+        val fakeShell = FakeShellExecutor("com.qingxiang.launcher/.core.accessibility.QingxiangAccessibilityService")
+        val controller = RootPolicyController("com.qingxiang.launcher", fakeShell)
+
+        val result = controller.applySelfProtectionAndKeepAlive(rebindZombieAccessibility = true)
+        assertTrue(result.isSuccess)
+        val idxZero = fakeShell.executedCommands.indexOf("settings put secure accessibility_enabled 0")
+        val idxOne = fakeShell.executedCommands.indexOf("settings put secure accessibility_enabled 1")
+        assertTrue(idxZero >= 0 && idxOne > idxZero)
     }
 
     @Test
