@@ -635,16 +635,28 @@ private fun MaintenanceBanner(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = String.format(Locale.CHINA, "维护模式剩余 %02d:%02d", min, sec),
-                    style = MaterialTheme.typography.titleMedium,
+                    text = String.format(Locale.CHINA, "维护模式 %02d:%02d", min, sec),
+                    fontSize = 16.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onErrorContainer
                 )
             }
             Button(
                 onClick = onRelockNow,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = AlertRed)
             ) {
-                Text("立即重锁")
+                Text(
+                    text = "立即重锁",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }

@@ -34,6 +34,7 @@ data class LunarisSystemBackup(
     val animatorDurationScale: String = "1.0",
     val sysuiQsTiles: String = "",
     val wasGesturalNav: Boolean = true,
+    val navigationBarKeyOrder: String = "0",
     val vibrateWhenRinging: String = "1",
     val captivePortalHttpUrl: String = "",
     val captivePortalHttpsUrl: String = "",
@@ -114,6 +115,7 @@ class LunarisSeniorOptimizer(
             animatorDurationScale = readSettingOrDefault("global", "animator_duration_scale", "1.0"),
             sysuiQsTiles = readSettingOrDefault("secure", "sysui_qs_tiles", ""),
             wasGesturalNav = isGestural,
+            navigationBarKeyOrder = readSettingOrDefault("secure", "navigationbar_key_order", "0"),
             vibrateWhenRinging = readSettingOrDefault("system", "vibrate_when_ringing", "1"),
             captivePortalHttpUrl = readSettingOrDefault("global", "captive_portal_http_url", ""),
             captivePortalHttpsUrl = readSettingOrDefault("global", "captive_portal_https_url", ""),
@@ -154,6 +156,7 @@ class LunarisSeniorOptimizer(
 
         if (options.threeButtonNavigation) {
             commands.add("传统三键导航" to "cmd overlay enable com.android.internal.systemui.navbar.threebutton")
+            commands.add("返回键放右侧" to "settings put secure navigationbar_key_order 1")
         }
 
         if (options.minimalQuickSettingsTiles) {
@@ -266,6 +269,9 @@ class LunarisSeniorOptimizer(
 
         if (backup.wasGesturalNav) {
             commands.add("cmd overlay enable com.android.internal.systemui.navbar.gestural")
+        }
+        if (backup.navigationBarKeyOrder == "0" || backup.navigationBarKeyOrder == "1") {
+            commands.add("settings put secure navigationbar_key_order ${backup.navigationBarKeyOrder}")
         }
 
         if (backup.captivePortalHttpUrl.isNotBlank() && SAFE_HTTP_URL_REGEX.matches(backup.captivePortalHttpUrl)) {

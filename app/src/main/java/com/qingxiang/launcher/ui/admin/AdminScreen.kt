@@ -2138,7 +2138,7 @@ private fun LunarisOptimizationCard(
             LunarisOptionCheckRow("1 秒防手抖长按 + 2 分钟息屏 + 锁定竖屏 + 减弱动画", options.antiTremorAndTimeout) {
                 options = options.copy(antiTremorAndTimeout = it)
             }
-            LunarisOptionCheckRow("切换传统三键导航（防手势误触）", options.threeButtonNavigation) {
+            LunarisOptionCheckRow("切换传统三键导航 + 返回键放右侧（防手势误触）", options.threeButtonNavigation) {
                 options = options.copy(threeButtonNavigation = it)
             }
             LunarisOptionCheckRow("精简下拉快捷磁贴仅留手电筒（防误点飞行模式/勿扰）", options.minimalQuickSettingsTiles) {
