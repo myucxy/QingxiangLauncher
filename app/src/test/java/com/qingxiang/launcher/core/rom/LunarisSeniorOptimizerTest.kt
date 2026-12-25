@@ -76,6 +76,7 @@ class LunarisSeniorOptimizerTest {
         assertTrue(shell.commands.contains("settings put secure sysui_qs_tiles flashlight"))
         assertTrue(shell.commands.contains("dumpsys deviceidle whitelist +com.tencent.mm"))
         assertTrue(shell.commands.contains("appops set com.qingxiang.launcher ACCESS_RESTRICTED_SETTINGS allow"))
+        assertTrue(shell.commands.contains("settings put global captive_portal_https_url https://connect.rom.miui.com/generate_204"))
         assertTrue(shell.commands.contains("cmd appops set com.spam.news POST_NOTIFICATION ignore"))
         // Essential & whitelisted apps must never be silenced, and injected package names rejected
         assertFalse(shell.commands.any { it.contains("com.tencent.mm POST_NOTIFICATION ignore") })

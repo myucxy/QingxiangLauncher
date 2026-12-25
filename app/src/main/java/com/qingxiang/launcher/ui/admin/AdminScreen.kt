@@ -1083,7 +1083,13 @@ private fun GuardAndHealthTab(
                     LunarisOptionCheckRow("微信 + 桌面防休眠保活 + 解锁受限制设置 + 关勿扰开震动", lunarisOptions.weChatAndLauncherKeepAlive) {
                         lunarisOptions = lunarisOptions.copy(weChatAndLauncherKeepAlive = it)
                     }
-                    LunarisOptionCheckRow("全机私人 DNS 去广告 (${dnsInput.ifBlank { "dns.adguard-dns.com" }})", lunarisOptions.privateDnsAdBlock) {
+                    LunarisOptionCheckRow("修复国内 Wi-Fi 叹号检测（切换国内 204 连通性服务器）", lunarisOptions.fixChinaCaptivePortal) {
+                        lunarisOptions = lunarisOptions.copy(fixChinaCaptivePortal = it)
+                    }
+                    LunarisOptionCheckRow(
+                        "开启私人 DNS（谨慎：境外去广告 DNS 在国内宽带可能触发 Wi-Fi 断网，建议用阿里 DNS 或保持关闭）",
+                        lunarisOptions.privateDnsAdBlock
+                    ) {
                         lunarisOptions = lunarisOptions.copy(privateDnsAdBlock = it)
                     }
                     if (guardStatus.isDeviceOwner) {
@@ -1259,10 +1265,15 @@ private fun GuardAndHealthTab(
                     OutlinedTextField(
                         value = dnsInput,
                         onValueChange = { dnsInput = it },
-                        label = { Text("系统私人 DNS 广告过滤主机名") },
+                        label = { Text("系统私人 DNS 主机名（国内稳连建议 dns.alidns.com）") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        TextButton(onClick = { dnsInput = "dns.alidns.com" }) { Text("阿里DNS(稳)") }
+                        TextButton(onClick = { dnsInput = "dot.pub" }) { Text("腾讯DNS(稳)") }
+                        TextButton(onClick = { dnsInput = "dns.adguard-dns.com" }) { Text("AdGuard") }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { onToggleRootPrivateDns(true, dnsInput) },

@@ -254,7 +254,7 @@ class SettingsRepository(private val context: Context) {
             rootFrozenPackages = prefs[Keys.GUARD_ROOT_FROZEN] ?: emptySet(),
             maintenanceTempUnfrozenPackages = prefs[Keys.GUARD_MAINT_TEMP_UNFROZEN] ?: emptySet(),
             rootPrivateDnsEnabled = prefs[Keys.GUARD_ROOT_DNS_ENABLED] ?: false,
-            rootPrivateDnsHost = prefs[Keys.GUARD_ROOT_DNS_HOST] ?: "dns.adguard-dns.com",
+            rootPrivateDnsHost = prefs[Keys.GUARD_ROOT_DNS_HOST] ?: "dns.alidns.com",
             lunarisBackupJson = prefs[Keys.GUARD_LUNARIS_BACKUP_JSON] ?: ""
         )
     }

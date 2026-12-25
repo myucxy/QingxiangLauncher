@@ -14,7 +14,9 @@ data class LunarisOptimizationOptions(
     val threeButtonNavigation: Boolean = true,
     val minimalQuickSettingsTiles: Boolean = true,
     val weChatAndLauncherKeepAlive: Boolean = true,
-    val privateDnsAdBlock: Boolean = true,
+    val fixChinaCaptivePortal: Boolean = true,
+    /** Disabled by default: overseas adblock DoT servers may fail Wi-Fi check on Chinese ISPs. */
+    val privateDnsAdBlock: Boolean = false,
     val dpcAntiLostLock: Boolean = true,
     val silenceNonWhitelistNotifications: Boolean = false
 )
@@ -33,6 +35,8 @@ data class LunarisSystemBackup(
     val sysuiQsTiles: String = "",
     val wasGesturalNav: Boolean = true,
     val vibrateWhenRinging: String = "1",
+    val captivePortalHttpUrl: String = "",
+    val captivePortalHttpsUrl: String = "",
     val privateDnsMode: String = "opportunistic",
     val privateDnsSpecifier: String = "",
     val silencedPackages: Set<String> = emptySet(),
@@ -71,6 +75,7 @@ class LunarisSeniorOptimizer(
     companion object {
         private val SAFE_NUMERIC_REGEX = Regex("^[0-9]+(\\.[0-9]+)?$")
         private val SAFE_QS_TILES_REGEX = Regex("^[a-zA-Z0-9_,./():-]+$")
+        private val SAFE_HTTP_URL_REGEX = Regex("^https?://[a-zA-Z0-9._:/-]+$")
         private val SAFE_DNS_MODES = setOf("off", "opportunistic", "hostname")
 
         /** Communication & core packages whose notifications must NEVER be silenced. */
@@ -109,6 +114,8 @@ class LunarisSeniorOptimizer(
             sysuiQsTiles = readSettingOrDefault("secure", "sysui_qs_tiles", ""),
             wasGesturalNav = isGestural,
             vibrateWhenRinging = readSettingOrDefault("system", "vibrate_when_ringing", "1"),
+            captivePortalHttpUrl = readSettingOrDefault("global", "captive_portal_http_url", ""),
+            captivePortalHttpsUrl = readSettingOrDefault("global", "captive_portal_https_url", ""),
             privateDnsMode = readSettingOrDefault("global", "private_dns_mode", "opportunistic"),
             privateDnsSpecifier = readSettingOrDefault("global", "private_dns_specifier", "")
         )
@@ -160,6 +167,13 @@ class LunarisSeniorOptimizer(
             commands.add("微信后台保活" to "cmd appops set com.tencent.mm RUN_ANY_IN_BACKGROUND allow")
             commands.add("关闭勿扰模式" to "cmd notification set_dnd off")
             commands.add("开启来电震动" to "settings put system vibrate_when_ringing 1")
+        }
+
+        if (options.fixChinaCaptivePortal) {
+            commands.add("开启网络检测" to "settings put global captive_portal_mode 1")
+            commands.add("国内HTTP检测" to "settings put global captive_portal_http_url http://connect.rom.miui.com/generate_204")
+            commands.add("国内HTTPS检测" to "settings put global captive_portal_https_url https://connect.rom.miui.com/generate_204")
+            commands.add("国内备用检测" to "settings put global captive_portal_fallback_url http://connectivitycheck.platform.hicloud.com/generate_204")
         }
 
         if (options.privateDnsAdBlock) {
@@ -249,6 +263,17 @@ class LunarisSeniorOptimizer(
 
         if (backup.wasGesturalNav) {
             commands.add("cmd overlay enable com.android.internal.systemui.navbar.gestural")
+        }
+
+        if (backup.captivePortalHttpUrl.isNotBlank() && SAFE_HTTP_URL_REGEX.matches(backup.captivePortalHttpUrl)) {
+            commands.add("settings put global captive_portal_http_url ${backup.captivePortalHttpUrl}")
+        } else {
+            commands.add("settings delete global captive_portal_http_url")
+        }
+        if (backup.captivePortalHttpsUrl.isNotBlank() && SAFE_HTTP_URL_REGEX.matches(backup.captivePortalHttpsUrl)) {
+            commands.add("settings put global captive_portal_https_url ${backup.captivePortalHttpsUrl}")
+        } else {
+            commands.add("settings delete global captive_portal_https_url")
         }
 
         val dnsMode = backup.privateDnsMode.lowercase()

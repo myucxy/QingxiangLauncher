@@ -4,7 +4,8 @@
 
 param(
     [string]$AdbPath = "E:\Android\Sdk\platform-tools\adb.exe",
-    [string]$PrivateDnsHost = "dns.adguard-dns.com",
+    [string]$PrivateDnsHost = "dns.alidns.com",
+    [switch]$EnablePrivateDns,
     [switch]$Restore,
     [switch]$Force
 )
@@ -116,7 +117,13 @@ Write-Host "`n3. 正在应用 LunarisAOSP 适老化自动优化..." -ForegroundC
 & $AdbPath shell dumpsys deviceidle whitelist +com.tencent.mm
 & $AdbPath shell cmd notification set_dnd off
 & $AdbPath shell settings put system vibrate_when_ringing 1
-& $AdbPath shell settings put global private_dns_mode hostname
-& $AdbPath shell settings put global private_dns_specifier $PrivateDnsHost
+& $AdbPath shell settings put global captive_portal_mode 1
+& $AdbPath shell settings put global captive_portal_http_url http://connect.rom.miui.com/generate_204
+& $AdbPath shell settings put global captive_portal_https_url https://connect.rom.miui.com/generate_204
+& $AdbPath shell settings put global captive_portal_fallback_url http://connectivitycheck.platform.hicloud.com/generate_204
+if ($EnablePrivateDns) {
+    & $AdbPath shell settings put global private_dns_mode hostname
+    & $AdbPath shell settings put global private_dns_specifier $PrivateDnsHost
+}
 
 Write-Host "`n[完成] LunarisAOSP 适老化优化已全部生效！随时可运行 -Restore 一键还原。" -ForegroundColor Green
