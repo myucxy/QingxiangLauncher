@@ -44,6 +44,9 @@ class SettingsRepository(private val context: Context) {
         val FONT_SCALE = stringPreferencesKey("font_scale")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val CARD_INTERACTION = stringPreferencesKey("card_interaction")
+        val CLOCK_FORMAT = stringPreferencesKey("clock_format")
+        val HOME_SECTION_ORDER = stringPreferencesKey("home_section_order")
+        val HOME_SCROLL_DIRECTION = stringPreferencesKey("home_scroll_direction")
 
         // TTS
         val TTS_MASTER = booleanPreferencesKey("tts_master")
@@ -163,12 +166,18 @@ class SettingsRepository(private val context: Context) {
     suspend fun updateUiSettings(
         fontScale: FontScaleLevel? = null,
         themeMode: ThemeMode? = null,
-        cardInteractionMode: CardInteractionMode? = null
+        cardInteractionMode: CardInteractionMode? = null,
+        clockFormatMode: ClockFormatMode? = null,
+        homeSectionOrder: HomeSectionOrder? = null,
+        homeScrollDirection: HomeScrollDirection? = null
     ) {
         context.qingxiangDataStore.edit { prefs ->
             fontScale?.let { prefs[Keys.FONT_SCALE] = it.name }
             themeMode?.let { prefs[Keys.THEME_MODE] = it.name }
             cardInteractionMode?.let { prefs[Keys.CARD_INTERACTION] = it.name }
+            clockFormatMode?.let { prefs[Keys.CLOCK_FORMAT] = it.name }
+            homeSectionOrder?.let { prefs[Keys.HOME_SECTION_ORDER] = it.name }
+            homeScrollDirection?.let { prefs[Keys.HOME_SCROLL_DIRECTION] = it.name }
         }
     }
 
@@ -208,6 +217,15 @@ class SettingsRepository(private val context: Context) {
             cardInteractionMode = prefs[Keys.CARD_INTERACTION]
                 ?.let { runCatching { CardInteractionMode.valueOf(it) }.getOrNull() }
                 ?: CardInteractionMode.SINGLE_TAP_DEFAULT,
+            clockFormatMode = prefs[Keys.CLOCK_FORMAT]
+                ?.let { runCatching { ClockFormatMode.valueOf(it) }.getOrNull() }
+                ?: ClockFormatMode.HOUR_12,
+            homeSectionOrder = prefs[Keys.HOME_SECTION_ORDER]
+                ?.let { runCatching { HomeSectionOrder.valueOf(it) }.getOrNull() }
+                ?: HomeSectionOrder.CONTACTS_FIRST,
+            homeScrollDirection = prefs[Keys.HOME_SCROLL_DIRECTION]
+                ?.let { runCatching { HomeScrollDirection.valueOf(it) }.getOrNull() }
+                ?: HomeScrollDirection.VERTICAL,
             tts = readTtsSettings(prefs),
             guard = readGuardSettings(prefs)
         )

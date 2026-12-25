@@ -4,7 +4,10 @@ import com.qingxiang.launcher.data.db.CallActionType
 import com.qingxiang.launcher.data.db.FamilyContactEntity
 import com.qingxiang.launcher.data.db.WhitelistAppEntity
 import com.qingxiang.launcher.data.prefs.CardInteractionMode
+import com.qingxiang.launcher.data.prefs.ClockFormatMode
 import com.qingxiang.launcher.data.prefs.FontScaleLevel
+import com.qingxiang.launcher.data.prefs.HomeScrollDirection
+import com.qingxiang.launcher.data.prefs.HomeSectionOrder
 import com.qingxiang.launcher.data.prefs.LauncherSettings
 import com.qingxiang.launcher.data.prefs.ThemeMode
 import com.qingxiang.launcher.data.prefs.TtsSettings
@@ -42,6 +45,9 @@ data class BackupPayload(
     val fontScale: FontScaleLevel = FontScaleLevel.EXTRA_LARGE,
     val themeMode: ThemeMode = ThemeMode.WARM_LIGHT,
     val cardInteractionMode: CardInteractionMode = CardInteractionMode.SINGLE_TAP_DEFAULT,
+    val clockFormatMode: ClockFormatMode = ClockFormatMode.HOUR_12,
+    val homeSectionOrder: HomeSectionOrder = HomeSectionOrder.CONTACTS_FIRST,
+    val homeScrollDirection: HomeScrollDirection = HomeScrollDirection.VERTICAL,
     val tts: TtsSettings = TtsSettings(),
     val customWeChatRuleJson: String = "",
     val customGuardRulesJson: String = "",
@@ -71,6 +77,9 @@ object BackupCodec {
             fontScale = settings.fontScale,
             themeMode = settings.themeMode,
             cardInteractionMode = settings.cardInteractionMode,
+            clockFormatMode = settings.clockFormatMode,
+            homeSectionOrder = settings.homeSectionOrder,
+            homeScrollDirection = settings.homeScrollDirection,
             tts = settings.tts,
             customWeChatRuleJson = settings.guard.customWeChatRuleJson,
             customGuardRulesJson = settings.guard.customGuardRulesJson,

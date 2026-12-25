@@ -15,8 +15,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,9 +29,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryFull
@@ -42,7 +48,6 @@ import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,6 +55,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,6 +66,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.qingxiang.launcher.core.accessibility.WeChatCallUiState
@@ -80,16 +88,18 @@ import com.qingxiang.launcher.data.db.CallActionType
 import com.qingxiang.launcher.data.db.FamilyContactEntity
 import com.qingxiang.launcher.data.db.WhitelistAppEntity
 import com.qingxiang.launcher.data.prefs.CardInteractionMode
+import com.qingxiang.launcher.data.prefs.ClockFormatMode
+import com.qingxiang.launcher.data.prefs.HomeScrollDirection
+import com.qingxiang.launcher.data.prefs.HomeSectionOrder
 import com.qingxiang.launcher.data.prefs.LauncherSettings
 import com.qingxiang.launcher.ui.common.GlobalClickThrottle
 import com.qingxiang.launcher.ui.common.rememberGlobalClickThrottle
 import com.qingxiang.launcher.ui.theme.AlertRed
 import com.qingxiang.launcher.ui.theme.JadePrimary
 import com.qingxiang.launcher.ui.theme.PhoneBlue
+import kotlinx.coroutines.launch
 import java.io.File
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
 import java.util.Locale
 
 @Composable
@@ -118,7 +128,7 @@ fun HomeScreen(
     var lowBatterySpoken by remember { mutableStateOf(false) }
     var networkLabel by remember { mutableStateOf(readNetworkLabel(context)) }
 
-    // Event-driven clock updates (ACTION_TIME_TICK + TIME_CHANGED + TIMEZONE_CHANGED)
+    // Event-driven clock updates
     DisposableEffect(context) {
         val timeReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -134,7 +144,7 @@ fun HomeScreen(
         onDispose { runCatching { context.unregisterReceiver(timeReceiver) } }
     }
 
-    // Event-driven battery & charging monitor (Android 14 compliant RECEIVER_NOT_EXPORTED)
+    // Event-driven battery & charging monitor
     DisposableEffect(context) {
         fun updateBattery(intent: Intent?) {
             if (intent == null) return
@@ -169,7 +179,7 @@ fun HomeScreen(
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    // Event-driven network monitor via NetworkCallback
+    // Event-driven network monitor
     DisposableEffect(context) {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val callback = object : ConnectivityManager.NetworkCallback() {
@@ -192,6 +202,21 @@ fun HomeScreen(
     // Hidden guardian entry: 5 quick taps on the clock header within 2.5 seconds
     var secretTapCount by remember { mutableIntStateOf(0) }
     var firstTapTimeMs by remember { mutableLongStateOf(0L) }
+    val handleClockTap = {
+        val tapNow = System.currentTimeMillis()
+        if (tapNow - firstTapTimeMs > 2_500L) {
+            firstTapTimeMs = tapNow
+            secretTapCount = 1
+            onTimeClicked()
+        } else {
+            secretTapCount++
+            if (secretTapCount >= 5) {
+                secretTapCount = 0
+                firstTapTimeMs = 0L
+                onRequestOpenAdmin()
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -200,132 +225,43 @@ fun HomeScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            if (maintenanceRemainingSec > 0L) {
-                item(key = "maintenance_banner") {
-                    MaintenanceBanner(
-                        remainingSec = maintenanceRemainingSec,
-                        onRelockNow = onRelockMaintenanceNow
-                    )
-                }
-            }
-
-            item(key = "clock_header") {
-                ClockStatusHeader(
+        when (settings.homeScrollDirection) {
+            HomeScrollDirection.VERTICAL -> {
+                VerticalHomeLayout(
+                    settings = settings,
+                    contacts = contacts,
+                    pinnedApps = pinnedApps,
+                    appIcons = appIcons,
                     nowMillis = nowMillis,
                     batteryPct = batteryPct,
                     isCharging = isCharging,
                     networkLabel = networkLabel,
-                    onTapHeader = {
-                        val tapNow = System.currentTimeMillis()
-                        if (tapNow - firstTapTimeMs > 2_500L) {
-                            firstTapTimeMs = tapNow
-                            secretTapCount = 1
-                            onTimeClicked()
-                        } else {
-                            secretTapCount++
-                            if (secretTapCount >= 5) {
-                                secretTapCount = 0
-                                firstTapTimeMs = 0L
-                                onRequestOpenAdmin()
-                            }
-                        }
-                    }
+                    maintenanceRemainingSec = maintenanceRemainingSec,
+                    clickThrottle = clickThrottle,
+                    onTapClockHeader = handleClockTap,
+                    onContactAction = onContactAction,
+                    onLaunchApp = onLaunchApp,
+                    onRelockMaintenanceNow = onRelockMaintenanceNow
                 )
             }
 
-            item(key = "contacts_title") {
-                Text(
-                    text = "亲友通话",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(start = 4.dp)
+            HomeScrollDirection.HORIZONTAL -> {
+                HorizontalPagedHomeLayout(
+                    settings = settings,
+                    contacts = contacts,
+                    pinnedApps = pinnedApps,
+                    appIcons = appIcons,
+                    nowMillis = nowMillis,
+                    batteryPct = batteryPct,
+                    isCharging = isCharging,
+                    networkLabel = networkLabel,
+                    maintenanceRemainingSec = maintenanceRemainingSec,
+                    clickThrottle = clickThrottle,
+                    onTapClockHeader = handleClockTap,
+                    onContactAction = onContactAction,
+                    onLaunchApp = onLaunchApp,
+                    onRelockMaintenanceNow = onRelockMaintenanceNow
                 )
-            }
-
-            if (contacts.isEmpty()) {
-                item(key = "contacts_empty") {
-                    EmptyGuideCard(
-                        title = "还没有添加亲友头像",
-                        subtitle = "请家人连续点击上方时间 5 次，进入管理后台添加亲友微信视频与电话卡片。"
-                    )
-                }
-            } else {
-                val contactRows = contacts.chunked(2)
-                items(
-                    count = contactRows.size,
-                    key = { rowIdx -> "contact_row_${contactRows[rowIdx].first().id}" }
-                ) { rowIdx ->
-                    val pair = contactRows[rowIdx]
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        pair.forEach { contact ->
-                            FamilyContactCard(
-                                contact = contact,
-                                interactionMode = settings.cardInteractionMode,
-                                throttle = clickThrottle,
-                                onAction = onContactAction,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        if (pair.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-
-            item(key = "apps_title") {
-                Text(
-                    text = "常用软件",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(start = 4.dp, top = 4.dp)
-                )
-            }
-
-            if (pinnedApps.isEmpty()) {
-                item(key = "apps_empty") {
-                    EmptyGuideCard(
-                        title = "暂未固定常用软件",
-                        subtitle = "连续点击顶部时间 5 次，可在子女后台勾选允许老人使用的软件。"
-                    )
-                }
-            } else {
-                val appRows = pinnedApps.chunked(2)
-                items(
-                    count = appRows.size,
-                    key = { rowIdx -> "app_row_${appRows[rowIdx].first().packageName}" }
-                ) { rowIdx ->
-                    val pair = appRows[rowIdx]
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        pair.forEach { app ->
-                            WhitelistAppTile(
-                                app = app,
-                                iconBitmap = appIcons[app.packageName],
-                                throttle = clickThrottle,
-                                onClick = { onLaunchApp(app) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        if (pair.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-
-            item(key = "bottom_pad") {
-                Spacer(modifier = Modifier.height(24.dp))
             }
         }
 
@@ -335,6 +271,339 @@ fun HomeScreen(
                 onCancel = onCancelWeChatCall,
                 onDismissFailure = onDismissWeChatFailure
             )
+        }
+    }
+}
+
+@Composable
+private fun VerticalHomeLayout(
+    settings: LauncherSettings,
+    contacts: List<FamilyContactEntity>,
+    pinnedApps: List<WhitelistAppEntity>,
+    appIcons: Map<String, ImageBitmap>,
+    nowMillis: Long,
+    batteryPct: Int,
+    isCharging: Boolean,
+    networkLabel: String,
+    maintenanceRemainingSec: Long,
+    clickThrottle: GlobalClickThrottle,
+    onTapClockHeader: () -> Unit,
+    onContactAction: (FamilyContactEntity, CallActionType) -> Unit,
+    onLaunchApp: (WhitelistAppEntity) -> Unit,
+    onRelockMaintenanceNow: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        if (maintenanceRemainingSec > 0L) {
+            item(key = "maintenance_banner") {
+                MaintenanceBanner(
+                    remainingSec = maintenanceRemainingSec,
+                    onRelockNow = onRelockMaintenanceNow
+                )
+            }
+        }
+
+        item(key = "clock_header") {
+            ClockStatusHeader(
+                nowMillis = nowMillis,
+                clockFormatMode = settings.clockFormatMode,
+                batteryPct = batteryPct,
+                isCharging = isCharging,
+                networkLabel = networkLabel,
+                onTapHeader = onTapClockHeader
+            )
+        }
+
+        if (contacts.isEmpty() && pinnedApps.isEmpty()) {
+            item(key = "all_empty") {
+                EmptyGuideCard(
+                    title = "还没有配置桌面内容",
+                    subtitle = "请家人连续点击上方时间 5 次，进入子女管理后台添加亲友大头像或勾选常用软件。"
+                )
+            }
+        } else {
+            when (settings.homeSectionOrder) {
+                HomeSectionOrder.CONTACTS_FIRST -> {
+                    if (contacts.isNotEmpty()) {
+                        contactsSectionItems(contacts, settings.cardInteractionMode, clickThrottle, onContactAction)
+                    }
+                    if (pinnedApps.isNotEmpty()) {
+                        appsSectionItems(pinnedApps, appIcons, clickThrottle, onLaunchApp)
+                    }
+                }
+
+                HomeSectionOrder.APPS_FIRST -> {
+                    if (pinnedApps.isNotEmpty()) {
+                        appsSectionItems(pinnedApps, appIcons, clickThrottle, onLaunchApp)
+                    }
+                    if (contacts.isNotEmpty()) {
+                        contactsSectionItems(contacts, settings.cardInteractionMode, clickThrottle, onContactAction)
+                    }
+                }
+            }
+        }
+
+        item(key = "bottom_pad") {
+            Spacer(modifier = Modifier.height(20.dp))
+        }
+    }
+}
+
+private fun LazyListScope.contactsSectionItems(
+    contacts: List<FamilyContactEntity>,
+    interactionMode: CardInteractionMode,
+    throttle: GlobalClickThrottle,
+    onAction: (FamilyContactEntity, CallActionType) -> Unit
+) {
+    item(key = "contacts_title") {
+        Text(
+            text = "亲友通话",
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+        )
+    }
+    val contactRows = contacts.chunked(2)
+    items(
+        count = contactRows.size,
+        key = { rowIdx -> "contact_row_${contactRows[rowIdx].first().id}" }
+    ) { rowIdx ->
+        val pair = contactRows[rowIdx]
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            pair.forEach { contact ->
+                FamilyContactCard(
+                    contact = contact,
+                    interactionMode = interactionMode,
+                    throttle = throttle,
+                    onAction = onAction,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+private fun LazyListScope.appsSectionItems(
+    pinnedApps: List<WhitelistAppEntity>,
+    appIcons: Map<String, ImageBitmap>,
+    throttle: GlobalClickThrottle,
+    onLaunchApp: (WhitelistAppEntity) -> Unit
+) {
+    item(key = "apps_title") {
+        Text(
+            text = "常用软件",
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+        )
+    }
+    val appRows = pinnedApps.chunked(2)
+    items(
+        count = appRows.size,
+        key = { rowIdx -> "app_row_${appRows[rowIdx].first().packageName}" }
+    ) { rowIdx ->
+        val pair = appRows[rowIdx]
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            pair.forEach { app ->
+                WhitelistAppTile(
+                    app = app,
+                    iconBitmap = appIcons[app.packageName],
+                    throttle = throttle,
+                    onClick = { onLaunchApp(app) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun HorizontalPagedHomeLayout(
+    settings: LauncherSettings,
+    contacts: List<FamilyContactEntity>,
+    pinnedApps: List<WhitelistAppEntity>,
+    appIcons: Map<String, ImageBitmap>,
+    nowMillis: Long,
+    batteryPct: Int,
+    isCharging: Boolean,
+    networkLabel: String,
+    maintenanceRemainingSec: Long,
+    clickThrottle: GlobalClickThrottle,
+    onTapClockHeader: () -> Unit,
+    onContactAction: (FamilyContactEntity, CallActionType) -> Unit,
+    onLaunchApp: (WhitelistAppEntity) -> Unit,
+    onRelockMaintenanceNow: () -> Unit
+) {
+    val pages = remember(contacts, pinnedApps, settings.homeSectionOrder) {
+        HomeFormatters.buildHomePages(
+            contacts = contacts,
+            pinnedApps = pinnedApps,
+            order = settings.homeSectionOrder
+        )
+    }
+    val coroutineScope = rememberCoroutineScope()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (maintenanceRemainingSec > 0L) {
+            MaintenanceBanner(
+                remainingSec = maintenanceRemainingSec,
+                onRelockNow = onRelockMaintenanceNow
+            )
+        }
+
+        ClockStatusHeader(
+            nowMillis = nowMillis,
+            clockFormatMode = settings.clockFormatMode,
+            batteryPct = batteryPct,
+            isCharging = isCharging,
+            networkLabel = networkLabel,
+            onTapHeader = onTapClockHeader
+        )
+
+        if (pages.isEmpty()) {
+            EmptyGuideCard(
+                title = "还没有配置桌面内容",
+                subtitle = "请家人连续点击上方时间 5 次，进入子女管理后台添加亲友大头像或勾选常用软件。"
+            )
+            return
+        }
+
+        val pagerState = rememberPagerState(pageCount = { pages.size })
+        val safePageIdx = pagerState.currentPage.coerceIn(0, pages.lastIndex)
+        val activePage = pages[safePageIdx]
+
+        // Section Header + Page Navigation Indicator
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            val titleSuffix = if (activePage.totalPagesInSection > 1) {
+                " (${activePage.pageIndexInSection}/${activePage.totalPagesInSection})"
+            } else {
+                ""
+            }
+            Text(
+                text = "${activePage.sectionTitle}$titleSuffix",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (pages.size > 1) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(
+                        enabled = safePageIdx > 0,
+                        onClick = {
+                            coroutineScope.launch {
+                                pagerState.animateScrollToPage((safePageIdx - 1).coerceAtLeast(0))
+                            }
+                        }
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "上一页")
+                    }
+                    pages.indices.forEach { dotIdx ->
+                        Box(
+                            modifier = Modifier
+                                .size(if (dotIdx == safePageIdx) 12.dp else 8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (dotIdx == safePageIdx) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outline
+                                )
+                        )
+                    }
+                    IconButton(
+                        enabled = safePageIdx < pages.lastIndex,
+                        onClick = {
+                            coroutineScope.launch {
+                                pagerState.animateScrollToPage((safePageIdx + 1).coerceAtMost(pages.lastIndex))
+                            }
+                        }
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "下一页")
+                    }
+                }
+            }
+        }
+
+        HorizontalPager(
+            state = pagerState,
+            pageSpacing = 14.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) { pageIdx ->
+            val page = pages[pageIdx]
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                when (page) {
+                    is HomePageItem.ContactsPage -> {
+                        page.contacts.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                pair.forEach { contact ->
+                                    FamilyContactCard(
+                                        contact = contact,
+                                        interactionMode = settings.cardInteractionMode,
+                                        throttle = clickThrottle,
+                                        onAction = onContactAction,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+
+                    is HomePageItem.AppsPage -> {
+                        page.apps.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                pair.forEach { app ->
+                                    WhitelistAppTile(
+                                        app = app,
+                                        iconBitmap = appIcons[app.packageName],
+                                        throttle = clickThrottle,
+                                        onClick = { onLaunchApp(app) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
         }
     }
 }
@@ -381,22 +650,23 @@ private fun MaintenanceBanner(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ClockStatusHeader(
     nowMillis: Long,
+    clockFormatMode: ClockFormatMode,
     batteryPct: Int,
     isCharging: Boolean,
     networkLabel: String,
     onTapHeader: () -> Unit
 ) {
-    val date = remember(nowMillis) { Date(nowMillis) }
-    val timeText = remember(nowMillis) {
-        SimpleDateFormat("HH:mm", Locale.CHINA).format(date)
+    val calendar = remember(nowMillis) {
+        Calendar.getInstance().apply { timeInMillis = nowMillis }
+    }
+    val formattedClock = remember(nowMillis, clockFormatMode) {
+        HomeFormatters.formatClock(calendar, clockFormatMode)
     }
     val dateText = remember(nowMillis) {
-        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
-        val week = when (cal.get(Calendar.DAY_OF_WEEK)) {
+        val week = when (calendar.get(Calendar.DAY_OF_WEEK)) {
             Calendar.SUNDAY -> "星期日"
             Calendar.MONDAY -> "星期一"
             Calendar.TUESDAY -> "星期二"
@@ -406,7 +676,7 @@ private fun ClockStatusHeader(
             Calendar.SATURDAY -> "星期六"
             else -> ""
         }
-        "${cal.get(Calendar.MONTH) + 1}月${cal.get(Calendar.DAY_OF_MONTH)}日 $week"
+        "${calendar.get(Calendar.MONTH) + 1}月${calendar.get(Calendar.DAY_OF_MONTH)}日 $week"
     }
     val lunarText = remember(nowMillis / 3_600_000L) {
         TtsManager.formatLunarDate(nowMillis)
@@ -424,43 +694,67 @@ private fun ClockStatusHeader(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 18.dp)
+                .padding(horizontal = 18.dp, vertical = 16.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = timeText,
-                    style = MaterialTheme.typography.displayLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = formattedClock.timeText,
+                        style = MaterialTheme.typography.displayLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (formattedClock.periodSuffix.isNotEmpty()) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = formattedClock.periodSuffix,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        )
+                    }
+                }
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                     contentDescription = "点击播报时间",
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(32.dp)
                 )
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = if (lunarText.isNotBlank()) "$dateText · $lunarText" else dateText,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(12.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Compact single-line status pills: guaranteed to stay on ONE row even at HUGE font scale
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = if (showLowBatteryWarning) MaterialTheme.colorScheme.errorContainer
-                    else MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.weight(1f, fill = false)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -471,40 +765,49 @@ private fun ClockStatusHeader(
                             },
                             contentDescription = null,
                             tint = if (showLowBatteryWarning) AlertRed else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = when {
-                                isCharging -> "充电中 $batteryPct%"
-                                showLowBatteryWarning -> "电量低 $batteryPct% 请充电"
+                                isCharging -> "充电 $batteryPct%"
+                                showLowBatteryWarning -> "低电 $batteryPct%"
                                 else -> "电量 $batteryPct%"
                             },
-                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             color = if (showLowBatteryWarning) AlertRed else MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
                 }
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.weight(1f, fill = false)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = if (networkLabel.contains("Wi-Fi")) Icons.Default.Wifi else Icons.Default.CellTower,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = networkLabel,
-                            style = MaterialTheme.typography.bodyMedium,
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -840,7 +1143,7 @@ private fun readNetworkLabel(context: Context): String {
         val network = cm.activeNetwork ?: return "未联网"
         val caps = cm.getNetworkCapabilities(network) ?: return "未联网"
         when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi 已连接"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi 已连"
             caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动流量"
             else -> "已联网"
         }

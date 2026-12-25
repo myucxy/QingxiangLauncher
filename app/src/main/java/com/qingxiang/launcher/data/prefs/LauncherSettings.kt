@@ -22,6 +22,24 @@ enum class CardInteractionMode(val label: String) {
 }
 
 @Serializable
+enum class ClockFormatMode(val label: String) {
+    HOUR_12("12小时制（上午/下午）"),
+    HOUR_24("24小时制")
+}
+
+@Serializable
+enum class HomeSectionOrder(val label: String) {
+    CONTACTS_FIRST("亲友通话在前"),
+    APPS_FIRST("常用软件在前")
+}
+
+@Serializable
+enum class HomeScrollDirection(val label: String) {
+    VERTICAL("上下滑动"),
+    HORIZONTAL("左右滑动翻页")
+}
+
+@Serializable
 data class TtsSettings(
     val masterEnabled: Boolean = true,
     val speakOnTap: Boolean = true,
@@ -80,6 +98,9 @@ data class LauncherSettings(
     val fontScale: FontScaleLevel = FontScaleLevel.EXTRA_LARGE,
     val themeMode: ThemeMode = ThemeMode.WARM_LIGHT,
     val cardInteractionMode: CardInteractionMode = CardInteractionMode.SINGLE_TAP_DEFAULT,
+    val clockFormatMode: ClockFormatMode = ClockFormatMode.HOUR_12,
+    val homeSectionOrder: HomeSectionOrder = HomeSectionOrder.CONTACTS_FIRST,
+    val homeScrollDirection: HomeScrollDirection = HomeScrollDirection.VERTICAL,
     val tts: TtsSettings = TtsSettings(),
     val guard: GuardSettings = GuardSettings()
 ) {

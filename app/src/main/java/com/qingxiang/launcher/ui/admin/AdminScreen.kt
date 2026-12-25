@@ -105,7 +105,10 @@ import com.qingxiang.launcher.data.db.CallActionType
 import com.qingxiang.launcher.data.db.FamilyContactEntity
 import com.qingxiang.launcher.data.db.WhitelistAppEntity
 import com.qingxiang.launcher.data.prefs.CardInteractionMode
+import com.qingxiang.launcher.data.prefs.ClockFormatMode
 import com.qingxiang.launcher.data.prefs.FontScaleLevel
+import com.qingxiang.launcher.data.prefs.HomeScrollDirection
+import com.qingxiang.launcher.data.prefs.HomeSectionOrder
 import com.qingxiang.launcher.data.prefs.LauncherSettings
 import com.qingxiang.launcher.data.prefs.PinSecurityHelper
 import com.qingxiang.launcher.data.prefs.ThemeMode
@@ -141,7 +144,14 @@ fun AdminScreen(
     onMoveContact: (Int, Int) -> Unit,
     onTogglePinApp: (InstalledAppInfo, Boolean) -> Unit,
     onRenamePinnedApp: (WhitelistAppEntity, String) -> Unit,
-    onUpdateUiSettings: (FontScaleLevel?, ThemeMode?, CardInteractionMode?) -> Unit,
+    onUpdateUiSettings: (
+        FontScaleLevel?,
+        ThemeMode?,
+        CardInteractionMode?,
+        ClockFormatMode?,
+        HomeSectionOrder?,
+        HomeScrollDirection?
+    ) -> Unit,
     onUpdateTtsSettings: ((TtsSettings) -> TtsSettings) -> Unit,
     onTestTts: (String) -> Unit,
     onToggleAccessibilityGuard: (installer: Boolean?, download: Boolean?, ads: Boolean?) -> Unit,
@@ -716,7 +726,14 @@ private fun WhitelistAppsTab(
 private fun TtsAndDisplayTab(
     settings: LauncherSettings,
     ttsEngineStatus: TtsEngineStatus,
-    onUpdateUiSettings: (FontScaleLevel?, ThemeMode?, CardInteractionMode?) -> Unit,
+    onUpdateUiSettings: (
+        FontScaleLevel?,
+        ThemeMode?,
+        CardInteractionMode?,
+        ClockFormatMode?,
+        HomeSectionOrder?,
+        HomeScrollDirection?
+    ) -> Unit,
     onUpdateTtsSettings: ((TtsSettings) -> TtsSettings) -> Unit,
     onTestTts: (String) -> Unit
 ) {
@@ -733,13 +750,13 @@ private fun TtsAndDisplayTab(
     ) {
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("桌面显示与防误触", style = MaterialTheme.typography.titleLarge)
+                Text("桌面显示与布局设置", style = MaterialTheme.typography.titleLarge)
                 Text("字体大小", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     FontScaleLevel.entries.forEach { level ->
                         FilterChip(
                             selected = settings.fontScale == level,
-                            onClick = { onUpdateUiSettings(level, null, null) },
+                            onClick = { onUpdateUiSettings(level, null, null, null, null, null) },
                             label = { Text(level.label) }
                         )
                     }
@@ -749,8 +766,38 @@ private fun TtsAndDisplayTab(
                     ThemeMode.entries.forEach { mode ->
                         FilterChip(
                             selected = settings.themeMode == mode,
-                            onClick = { onUpdateUiSettings(null, mode, null) },
+                            onClick = { onUpdateUiSettings(null, mode, null, null, null, null) },
                             label = { Text(mode.label) }
+                        )
+                    }
+                }
+                Text("时间显示格式", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ClockFormatMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.clockFormatMode == mode,
+                            onClick = { onUpdateUiSettings(null, null, null, mode, null, null) },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+                Text("桌面滑动方式", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HomeScrollDirection.entries.forEach { dir ->
+                        FilterChip(
+                            selected = settings.homeScrollDirection == dir,
+                            onClick = { onUpdateUiSettings(null, null, null, null, null, dir) },
+                            label = { Text(dir.label) }
+                        )
+                    }
+                }
+                Text("栏目显示顺序（无亲友时自动隐藏亲友栏）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HomeSectionOrder.entries.forEach { order ->
+                        FilterChip(
+                            selected = settings.homeSectionOrder == order,
+                            onClick = { onUpdateUiSettings(null, null, null, null, order, null) },
+                            label = { Text(order.label) }
                         )
                     }
                 }
@@ -758,7 +805,7 @@ private fun TtsAndDisplayTab(
                 CardInteractionMode.entries.forEach { mode ->
                     FilterChip(
                         selected = settings.cardInteractionMode == mode,
-                        onClick = { onUpdateUiSettings(null, null, mode) },
+                        onClick = { onUpdateUiSettings(null, null, mode, null, null, null) },
                         label = { Text(mode.label) }
                     )
                 }

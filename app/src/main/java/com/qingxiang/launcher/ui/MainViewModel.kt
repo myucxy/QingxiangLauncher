@@ -25,7 +25,10 @@ import com.qingxiang.launcher.data.db.CallActionType
 import com.qingxiang.launcher.data.db.FamilyContactEntity
 import com.qingxiang.launcher.data.db.WhitelistAppEntity
 import com.qingxiang.launcher.data.prefs.CardInteractionMode
+import com.qingxiang.launcher.data.prefs.ClockFormatMode
 import com.qingxiang.launcher.data.prefs.FontScaleLevel
+import com.qingxiang.launcher.data.prefs.HomeScrollDirection
+import com.qingxiang.launcher.data.prefs.HomeSectionOrder
 import com.qingxiang.launcher.data.prefs.LauncherSettings
 import com.qingxiang.launcher.data.prefs.PinVerifyResult
 import com.qingxiang.launcher.data.prefs.ThemeMode
@@ -395,10 +398,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateUiSettings(
         fontScale: FontScaleLevel?,
         themeMode: ThemeMode?,
-        cardInteractionMode: CardInteractionMode?
+        cardInteractionMode: CardInteractionMode?,
+        clockFormatMode: ClockFormatMode? = null,
+        homeSectionOrder: HomeSectionOrder? = null,
+        homeScrollDirection: HomeScrollDirection? = null
     ) {
         viewModelScope.launch {
-            settingsRepo.updateUiSettings(fontScale, themeMode, cardInteractionMode)
+            settingsRepo.updateUiSettings(
+                fontScale = fontScale,
+                themeMode = themeMode,
+                cardInteractionMode = cardInteractionMode,
+                clockFormatMode = clockFormatMode,
+                homeSectionOrder = homeSectionOrder,
+                homeScrollDirection = homeScrollDirection
+            )
         }
     }
 
@@ -657,7 +670,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     settingsRepo.updateUiSettings(
                         fontScale = payload.fontScale,
                         themeMode = payload.themeMode,
-                        cardInteractionMode = payload.cardInteractionMode
+                        cardInteractionMode = payload.cardInteractionMode,
+                        clockFormatMode = payload.clockFormatMode,
+                        homeSectionOrder = payload.homeSectionOrder,
+                        homeScrollDirection = payload.homeScrollDirection
                     )
                     settingsRepo.updateTtsSettings { payload.tts }
                     settingsRepo.updateGuardSettings { g ->

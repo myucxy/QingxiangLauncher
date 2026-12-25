@@ -4,7 +4,10 @@ import com.qingxiang.launcher.data.db.CallActionType
 import com.qingxiang.launcher.data.db.FamilyContactEntity
 import com.qingxiang.launcher.data.db.WhitelistAppEntity
 import com.qingxiang.launcher.data.prefs.CardInteractionMode
+import com.qingxiang.launcher.data.prefs.ClockFormatMode
 import com.qingxiang.launcher.data.prefs.FontScaleLevel
+import com.qingxiang.launcher.data.prefs.HomeScrollDirection
+import com.qingxiang.launcher.data.prefs.HomeSectionOrder
 import com.qingxiang.launcher.data.prefs.LauncherSettings
 import com.qingxiang.launcher.data.prefs.ThemeMode
 import com.qingxiang.launcher.data.prefs.TtsSettings
@@ -26,6 +29,9 @@ class BackupCodecTest {
             fontScale = FontScaleLevel.HUGE,
             themeMode = ThemeMode.HIGH_CONTRAST_DARK,
             cardInteractionMode = CardInteractionMode.DUAL_BUTTON,
+            clockFormatMode = ClockFormatMode.HOUR_12,
+            homeSectionOrder = HomeSectionOrder.APPS_FIRST,
+            homeScrollDirection = HomeScrollDirection.HORIZONTAL,
             tts = TtsSettings(
                 masterEnabled = true,
                 speakPhoneIncoming = false,
@@ -61,6 +67,9 @@ class BackupCodecTest {
         assertEquals(FontScaleLevel.HUGE, imported.fontScale)
         assertEquals(ThemeMode.HIGH_CONTRAST_DARK, imported.themeMode)
         assertEquals(CardInteractionMode.DUAL_BUTTON, imported.cardInteractionMode)
+        assertEquals(ClockFormatMode.HOUR_12, imported.clockFormatMode)
+        assertEquals(HomeSectionOrder.APPS_FIRST, imported.homeSectionOrder)
+        assertEquals(HomeScrollDirection.HORIZONTAL, imported.homeScrollDirection)
         assertEquals(false, imported.tts.speakPhoneIncoming)
         assertEquals(1, imported.contacts.size)
         assertEquals("大儿子", imported.contacts.first().displayName)
