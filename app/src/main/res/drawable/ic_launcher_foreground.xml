@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Warm shield + home silhouette representing Qingxiang Elder Launcher -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,22 L80,34 V56 C80,71.5 68.8,84.2 54,88 C39.2,84.2 28,71.5 28,56 V34 Z" />
+    <path
+        android:fillColor="#1B6B4A"
+        android:pathData="M54,36 L70,49 H65 V68 H57 V57 H51 V68 H43 V49 H38 Z" />
+</vector>

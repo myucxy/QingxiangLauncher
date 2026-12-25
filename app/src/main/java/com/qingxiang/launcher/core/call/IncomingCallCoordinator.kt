@@ -1,0 +1,161 @@
+package com.qingxiang.launcher.core.call
+
+import com.qingxiang.launcher.core.tts.NightDndPolicy
+import com.qingxiang.launcher.core.tts.TtsManager
+import com.qingxiang.launcher.data.db.FamilyContactDao
+import com.qingxiang.launcher.data.prefs.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.util.Calendar
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Serializes and deduplicates incoming phone and WeChat call announcements across
+ * BroadcastReceiver, NotificationListenerService, and AccessibilityService fallback.
+ * Guarantees immediate TTS cancellation when a call is answered or hung up, with zero async race.
+ */
+class IncomingCallCoordinator(
+    private val settingsRepository: SettingsRepository,
+    private val familyContactDao: FamilyContactDao,
+    private val phoneDialer: PhoneDialer,
+    private val ttsManager: TtsManager
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val phoneSessionGen = AtomicLong(0L)
+    @Volatile
+    private var phoneLookupJob: Job? = null
+
+    private val weChatSessionGen = AtomicLong(0L)
+    @Volatile
+    private var weChatLookupJob: Job? = null
+    @Volatile
+    private var activeWeChatNotificationKey: String? = null
+    @Volatile
+    private var lastWeChatAnnounceEpochMs: Long = 0L
+
+    fun onPhoneRinging(incomingNumber: String?) {
+        val gen = phoneSessionGen.incrementAndGet()
+        phoneLookupJob?.cancel()
+        phoneLookupJob = scope.launch {
+            val settings = settingsRepository.getCurrent()
+            val ttsPrefs = settings.tts
+            if (!ttsPrefs.masterEnabled || !ttsPrefs.speakPhoneIncoming) return@launch
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            if (NightDndPolicy.isInNightDnd(hour, ttsPrefs)) return@launch
+
+            val contacts = familyContactDao.getAll()
+            val resolved = CallerNameResolver.resolvePhoneCaller(
+                incomingNumber = incomingNumber,
+                familyContacts = contacts,
+                systemContactLookup = { num -> phoneDialer.lookupSystemContactName(num) }
+            )
+            // Verify call was not answered or hung up while awaiting DB/DataStore
+            if (phoneSessionGen.get() != gen) return@launch
+
+            val spoken = CallerNameResolver.buildPhoneCallAnnouncement(
+                caller = resolved,
+                warnUnknownCaller = ttsPrefs.speakUnknownCallerWarning
+            )
+            ttsManager.startRepeatingAnnouncement(
+                text = spoken,
+                speechRate = ttsPrefs.speechRate
+            )
+        }
+    }
+
+    fun onPhoneAnsweredOrIdle() {
+        phoneSessionGen.incrementAndGet()
+        phoneLookupJob?.cancel()
+        phoneLookupJob = null
+        ttsManager.stopAll()
+    }
+
+    fun onWeChatNotificationPosted(notificationKey: String, title: String?, text: String?) {
+        // If WeChat updated the active call notification (e.g., to "正在视频通话中"), immediately stop TTS
+        if (activeWeChatNotificationKey == notificationKey &&
+            CallerNameResolver.isWeChatOngoingOrEndedCall(title, text)
+        ) {
+            stopWeChatAnnouncement()
+            return
+        }
+
+        val quickCheck = CallerNameResolver.parseWeChatIncomingCall(title, text, emptyList())
+        if (quickCheck == null) {
+            // If the tracked incoming call notification changed into a non-invite state, stop speaking
+            if (activeWeChatNotificationKey == notificationKey) {
+                stopWeChatAnnouncement()
+            }
+            return
+        }
+
+        activeWeChatNotificationKey = notificationKey
+        triggerWeChatAnnouncement(title, text, fromNotificationListener = true)
+    }
+
+    fun onWeChatNotificationRemoved(notificationKey: String) {
+        if (activeWeChatNotificationKey != null && activeWeChatNotificationKey == notificationKey) {
+            stopWeChatAnnouncement()
+        }
+    }
+
+    fun onWeChatIncomingScreenDetected(candidateTitle: String?, combinedText: String) {
+        val now = System.currentTimeMillis()
+        // Dedup: if NotificationListener already announced within the last 12 seconds, do not interrupt it
+        if (activeWeChatNotificationKey != null || (now - lastWeChatAnnounceEpochMs) < 12_000L) {
+            return
+        }
+        triggerWeChatAnnouncement(candidateTitle, combinedText, fromNotificationListener = false)
+    }
+
+    fun onWeChatIncomingScreenDismissed() {
+        if (activeWeChatNotificationKey == null) {
+            stopWeChatAnnouncement()
+        }
+    }
+
+    fun stopWeChatAnnouncement() {
+        weChatSessionGen.incrementAndGet()
+        weChatLookupJob?.cancel()
+        weChatLookupJob = null
+        activeWeChatNotificationKey = null
+        ttsManager.stopAll()
+    }
+
+    private fun triggerWeChatAnnouncement(
+        title: String?,
+        text: String?,
+        fromNotificationListener: Boolean
+    ) {
+        val gen = weChatSessionGen.incrementAndGet()
+        weChatLookupJob?.cancel()
+        weChatLookupJob = scope.launch {
+            val settings = settingsRepository.getCurrent()
+            val ttsPrefs = settings.tts
+            if (!ttsPrefs.masterEnabled || !ttsPrefs.speakWeChatIncoming) return@launch
+            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            if (NightDndPolicy.isInNightDnd(hour, ttsPrefs)) return@launch
+
+            val contacts = familyContactDao.getAll()
+            val info = CallerNameResolver.parseWeChatIncomingCall(title, text, contacts)
+                ?: return@launch
+
+            // Ensure call was not dismissed while awaiting DB lookup
+            if (weChatSessionGen.get() != gen) return@launch
+
+            lastWeChatAnnounceEpochMs = System.currentTimeMillis()
+            if (!fromNotificationListener && activeWeChatNotificationKey != null) {
+                // NotificationListener took over in the meantime
+                return@launch
+            }
+
+            ttsManager.startRepeatingAnnouncement(
+                text = CallerNameResolver.buildWeChatCallAnnouncement(info),
+                speechRate = ttsPrefs.speechRate
+            )
+        }
+    }
+}

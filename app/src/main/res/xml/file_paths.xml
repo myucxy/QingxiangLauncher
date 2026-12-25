@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="avatars" path="avatars/" />
+    <files-path name="backups" path="backups/" />
+    <cache-path name="camera_cache" path="camera/" />
+</paths>

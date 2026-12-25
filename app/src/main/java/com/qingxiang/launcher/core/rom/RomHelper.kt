@@ -1,0 +1,202 @@
+package com.qingxiang.launcher.core.rom
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+
+enum class RomBrand(val displayName: String, val keepAliveTips: List<String>) {
+    LUNARIS_AOSP(
+        displayName = "LunarisAOSP / 类原生 ROM (Android 15/16)",
+        keepAliveTips = listOf(
+            "建议切回【传统三键导航】，并在 Lunaris 定制设置中关闭 Edge Go 侧边手势与锁屏下拉快捷面板防误触",
+            "类原生自带 Google 语音引擎在国内离线可能无声，建议安装离线中文 TTS（如讯飞语记 / MultiTTS / Sherpa-ONNX）并在系统文字转语音中设为首选",
+            "Android 15/16 若无障碍/通知开关变灰，点下方【允许受限制的设置】（Root 模式点一键保活可自动放行）",
+            "若激活 Device Owner，请先临时移除 Google 账号，激活完成后再重新登录；Root 模式下可直接冻结 Play 商店与 Chrome"
+        )
+    ),
+    XIAOMI(
+        displayName = "小米 / 红米 (MIUI / HyperOS)",
+        keepAliveTips = listOf(
+            "应用设置 → 权限管理 → 开启【自启动】与【后台弹出界面】",
+            "省电策略设为【无限制】，并在多任务页长按卡片【加锁】",
+            "若要激活 Device Owner，请先临时退出小米账号，激活后再重新登录"
+        )
+    ),
+    OPPO_FAMILY(
+        displayName = "OPPO / 一加 / 真我 (ColorOS)",
+        keepAliveTips = listOf(
+            "应用管理 → 耗电管理 → 允许【完全后台行为】与【自启动】",
+            "关闭【睡眠待机优化】，并在最近任务页锁定本应用卡片",
+            "若系统拦截三方桌面设默认，请在默认应用设置中手动选择【清享桌面】"
+        )
+    ),
+    VIVO_FAMILY(
+        displayName = "vivo / iQOO (OriginOS)",
+        keepAliveTips = listOf(
+            "i管家 → 应用管理 → 权限管理 → 开启【自启动】与【后台弹出界面】",
+            "电池设置 → 后台耗电管理 → 允许【后台高耗电】",
+            "如系统提示安全风险，请在无障碍设置中勾选信任【清享桌面】"
+        )
+    ),
+    OTHER(
+        displayName = "通用安卓设备",
+        keepAliveTips = listOf(
+            "在系统默认应用中将【清享桌面】设为默认主屏幕应用",
+            "在电池优化中将【清享桌面】设为不优化 / 无限制",
+            "开启无障碍服务与通知使用权以启用微信直呼与来电播报"
+        )
+    )
+}
+
+object RomHelper {
+
+    fun detectBrand(): RomBrand {
+        return detectBrandFromProps(
+            manufacturer = Build.MANUFACTURER.orEmpty(),
+            brand = Build.BRAND.orEmpty(),
+            display = Build.DISPLAY.orEmpty(),
+            fingerprint = Build.FINGERPRINT.orEmpty(),
+            propReader = ::readSystemProperty
+        )
+    }
+
+    internal fun detectBrandFromProps(
+        manufacturer: String,
+        brand: String,
+        display: String,
+        fingerprint: String,
+        propReader: (String) -> String = { "" }
+    ): RomBrand {
+        val buildSignature = "$display $fingerprint".lowercase()
+        val hasLunarisOrAospProp = propReader("ro.lunaris.version").isNotBlank() ||
+            propReader("ro.lunaris.build.version").isNotBlank() ||
+            propReader("ro.lineage.version").isNotBlank() ||
+            propReader("ro.crdroid.version").isNotBlank()
+
+        if (hasLunarisOrAospProp ||
+            buildSignature.contains("lunaris") ||
+            buildSignature.contains("lineage") ||
+            buildSignature.contains("crdroid") ||
+            buildSignature.contains("evolution")
+        ) {
+            return RomBrand.LUNARIS_AOSP
+        }
+
+        val hw = "$manufacturer $brand".lowercase()
+        return when {
+            hw.contains("xiaomi") || hw.contains("redmi") || hw.contains("poco") -> RomBrand.XIAOMI
+            hw.contains("oppo") || hw.contains("oneplus") || hw.contains("realme") -> RomBrand.OPPO_FAMILY
+            hw.contains("vivo") || hw.contains("iqoo") -> RomBrand.VIVO_FAMILY
+            else -> RomBrand.OTHER
+        }
+    }
+
+    private fun readSystemProperty(key: String): String {
+        return runCatching {
+            val cls = Class.forName("android.os.SystemProperties")
+            val get = cls.getMethod("get", String::class.java, String::class.java)
+            (get.invoke(null, key, "") as? String).orEmpty()
+        }.getOrDefault("")
+    }
+
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    fun openAccessibilitySettings(context: Context) {
+        startSafely(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+    }
+
+    fun openNotificationListenerSettings(context: Context) {
+        startSafely(context, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+    }
+
+    fun openDefaultHomeSettings(context: Context) {
+        startSafely(context, Intent(Settings.ACTION_HOME_SETTINGS))
+    }
+
+    fun openBatteryOptimizationSettings(context: Context) {
+        val directIntent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}")
+        )
+        if (!startSafely(context, directIntent)) {
+            startSafely(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
+    }
+
+    fun openTtsSettings(context: Context) {
+        if (!startSafely(context, Intent("com.android.settings.TTS_SETTINGS"))) {
+            startSafely(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+    }
+
+    fun openAppDetailsSettings(context: Context) {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        )
+        startSafely(context, intent)
+    }
+
+    fun openVendorAutoStartSettings(context: Context) {
+        val candidates = when (detectBrand()) {
+            RomBrand.XIAOMI -> listOf(
+                Intent().setComponent(
+                    ComponentName(
+                        "com.miui.securitycenter",
+                        "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                    )
+                )
+            )
+            RomBrand.OPPO_FAMILY -> listOf(
+                Intent().setComponent(
+                    ComponentName(
+                        "com.coloros.safecenter",
+                        "com.coloros.safecenter.permission.startup.StartupAppListActivity"
+                    )
+                ),
+                Intent().setComponent(
+                    ComponentName(
+                        "com.oplus.safecenter",
+                        "com.oplus.safecenter.permission.startup.StartupAppListActivity"
+                    )
+                )
+            )
+            RomBrand.VIVO_FAMILY -> listOf(
+                Intent().setComponent(
+                    ComponentName(
+                        "com.iqoo.secure",
+                        "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager"
+                    )
+                ),
+                Intent().setComponent(
+                    ComponentName(
+                        "com.vivo.permissionmanager",
+                        "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"
+                    )
+                )
+            )
+            RomBrand.LUNARIS_AOSP,
+            RomBrand.OTHER -> emptyList()
+        }
+
+        for (intent in candidates) {
+            if (startSafely(context, intent)) return
+        }
+        openAppDetailsSettings(context)
+    }
+
+    private fun startSafely(context: Context, intent: Intent): Boolean {
+        return runCatching {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+}

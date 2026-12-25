@@ -1,0 +1,146 @@
+package com.qingxiang.launcher.core.guard.root
+
+import com.qingxiang.launcher.core.accessibility.QingxiangAccessibilityService
+import com.qingxiang.launcher.core.call.WeChatCallNotificationListener
+
+/**
+ * Root-level privilege operations (Magisk / KernelSU / su).
+ * Every parameter (package names, component tokens, hostnames) is strictly validated
+ * against whitelisted regexes to eliminate shell injection as uid=0.
+ */
+class RootPolicyController(
+    private val appPackageName: String,
+    private val shell: ShellExecutor = RootShellExecutor()
+) {
+
+    suspend fun isRootAvailable(): Boolean = shell.isRootAvailable()
+
+    suspend fun freezePackage(packageName: String): Result<String> {
+        if (!ProtectedPackages.isValidPackageName(packageName)) {
+            return Result.failure(IllegalArgumentException("非法包名格式: $packageName"))
+        }
+        if (ProtectedPackages.isProtectedFromFreeze(packageName)) {
+            return Result.failure(IllegalArgumentException("系统核心组件受保护，禁止冻结: $packageName"))
+        }
+        val res = shell.execRoot("pm disable-user --user 0 $packageName")
+        return if (res.isSuccess) {
+            Result.success("已静默冻结 $packageName")
+        } else {
+            Result.failure(IllegalStateException(res.stderr.ifBlank { "冻结失败 (code=${res.exitCode})" }))
+        }
+    }
+
+    suspend fun unfreezePackage(packageName: String): Result<String> {
+        if (!ProtectedPackages.isValidPackageName(packageName)) {
+            return Result.failure(IllegalArgumentException("非法包名格式: $packageName"))
+        }
+        val res = shell.execRoot("pm enable $packageName")
+        return if (res.isSuccess) {
+            Result.success("已恢复启用 $packageName")
+        } else {
+            Result.failure(IllegalStateException(res.stderr.ifBlank { "恢复失败 (code=${res.exitCode})" }))
+        }
+    }
+
+    /**
+     * Grants Accessibility, NotificationListener, Battery Whitelist, and Default Home (including Android 10+ Home Role)
+     * via Root without clobbering existing accessibility services and with strict token validation.
+     */
+    suspend fun applySelfProtectionAndKeepAlive(): Result<String> {
+        if (!ProtectedPackages.isValidPackageName(appPackageName)) {
+            return Result.failure(IllegalArgumentException("非法应用包名"))
+        }
+
+        val a11yClass = QingxiangAccessibilityService::class.java.name
+        val a11yComponent = "$appPackageName/$a11yClass"
+        val currentServicesRes = shell.execRoot("settings get secure enabled_accessibility_services")
+        if (!currentServicesRes.isSuccess) {
+            return Result.failure(
+                IllegalStateException("无法读取当前无障碍配置: ${currentServicesRes.stderr.ifBlank { "code=${currentServicesRes.exitCode}" }}")
+            )
+        }
+
+        val sanitizedExisting = currentServicesRes.stdout
+            .takeIf { it.isNotBlank() && it != "null" }
+            ?.split(":")
+            ?.map { it.trim() }
+            ?.filter { token -> ProtectedPackages.isValidComponentToken(token) }
+            ?.toMutableList()
+            ?: mutableListOf()
+
+        val canonicalTarget = canonicalComponentKey(a11yComponent)
+        val alreadyPresent = sanitizedExisting.any { canonicalComponentKey(it) == canonicalTarget }
+        if (!alreadyPresent) {
+            sanitizedExisting.add(a11yComponent)
+        }
+        val mergedA11y = sanitizedExisting.joinToString(":")
+        if (mergedA11y.isBlank() || mergedA11y.any { it == '\'' || it == '"' || it == ';' || it == '`' || it == '$' }) {
+            return Result.failure(IllegalStateException("无障碍组件字符串校验异常，已拒绝执行"))
+        }
+
+        val notifComponent = "$appPackageName/${WeChatCallNotificationListener::class.java.name}"
+
+        val commands = listOf(
+            // Unlock Android 13-16 Restricted Settings & unrestricted background execution (LunarisAOSP / AOSP)
+            "appops set $appPackageName ACCESS_RESTRICTED_SETTINGS allow",
+            "cmd appops set $appPackageName RUN_ANY_IN_BACKGROUND allow",
+            "settings put secure enabled_accessibility_services $mergedA11y",
+            "settings put secure accessibility_enabled 1",
+            "cmd notification allow_listener $notifComponent",
+            "dumpsys deviceidle whitelist +$appPackageName",
+            "cmd role add-role-holder --user 0 android.app.role.HOME $appPackageName",
+            "cmd package set-home-activity $appPackageName/.MainActivity"
+        )
+
+        val failures = mutableListOf<String>()
+        for (cmd in commands) {
+            val r = shell.execRoot(cmd)
+            // Optional compatibility commands vary slightly across Android 10 vs Android 15/16 ROMs
+            val isOptionalCompat = cmd.startsWith("cmd package set-home-activity") ||
+                cmd.startsWith("appops set") ||
+                cmd.startsWith("cmd appops set")
+            if (!r.isSuccess && !isOptionalCompat) {
+                failures.add("${cmd.substringBefore(' ')}: ${r.stderr.ifBlank { "code=${r.exitCode}" }}")
+            }
+        }
+
+        return if (failures.isEmpty()) {
+            Result.success("Root 一键守护与防杀保活已生效")
+        } else {
+            Result.failure(IllegalStateException("部分命令失败: ${failures.joinToString("; ")}"))
+        }
+    }
+
+    suspend fun setPrivateDnsAdBlock(hostname: String): Result<String> {
+        val trimmed = hostname.trim()
+        if (!ProtectedPackages.isValidDnsHostname(trimmed)) {
+            return Result.failure(IllegalArgumentException("非法 DNS 域名格式: $trimmed"))
+        }
+        val r1 = shell.execRoot("settings put global private_dns_mode hostname")
+        val r2 = shell.execRoot("settings put global private_dns_specifier $trimmed")
+        return if (r1.isSuccess && r2.isSuccess) {
+            Result.success("已开启全机广告过滤 DNS: $trimmed")
+        } else {
+            Result.failure(IllegalStateException("设置私人 DNS 失败: ${r1.stderr} ${r2.stderr}".trim()))
+        }
+    }
+
+    suspend fun clearPrivateDns(): Result<String> {
+        val r = shell.execRoot("settings put global private_dns_mode opportunistic")
+        return if (r.isSuccess) {
+            Result.success("已恢复系统默认 DNS")
+        } else {
+            Result.failure(IllegalStateException("恢复 DNS 失败: ${r.stderr}"))
+        }
+    }
+
+    companion object {
+        internal fun canonicalComponentKey(token: String): String {
+            val parts = token.split("/", limit = 2)
+            if (parts.size != 2) return token.lowercase()
+            val pkg = parts[0]
+            val cls = if (parts[1].startsWith(".")) "$pkg${parts[1]}" else parts[1]
+            return "$pkg/$cls".lowercase()
+        }
+    }
+}

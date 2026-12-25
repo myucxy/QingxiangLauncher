@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">清享桌面</string>
+    <string name="accessibility_service_label">清享桌面守护与微信一键直呼</string>
+    <string name="accessibility_service_description">用于实现点击亲友头像一键拨打微信视频/语音通话、拦截诱导下载与非法软件安装、跳过开屏广告弹窗以及辅助识别微信来电语音播报。全本地运行，绝不上传任何屏幕或通讯录数据。</string>
+    <string name="notification_listener_label">清享桌面微信来电播报</string>
+    <string name="device_admin_label">清享桌面设备守护</string>
+    <string name="device_admin_description">用于系统底层禁止非法安装软件、防止误删微信等核心应用、冻结高危广告源软件。</string>
+</resources>

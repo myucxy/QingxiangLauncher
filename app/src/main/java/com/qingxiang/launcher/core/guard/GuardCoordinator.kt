@@ -1,0 +1,202 @@
+package com.qingxiang.launcher.core.guard
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
+import com.qingxiang.launcher.core.accessibility.QingxiangAccessibilityService
+import com.qingxiang.launcher.core.call.WeChatCallNotificationListener
+import com.qingxiang.launcher.core.guard.dpc.DpcPolicyController
+import com.qingxiang.launcher.core.guard.root.RootPolicyController
+import com.qingxiang.launcher.data.prefs.SettingsRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class PrivilegeTier(val label: String) {
+    ROOT("Root 超级防护"),
+    DEVICE_OWNER("Device Owner 强力防护"),
+    ACCESSIBILITY_ONLY("无障碍轻量防护"),
+    BASIC_UNCONFIGURED("基础模式（尚未开启无障碍）")
+}
+
+data class GuardStatusSnapshot(
+    val accessibilitySettingEnabled: Boolean = false,
+    val accessibilityServiceRunning: Boolean = false,
+    val notificationListenerEnabled: Boolean = false,
+    val isDefaultHome: Boolean = false,
+    val isDeviceOwner: Boolean = false,
+    val isRootAvailable: Boolean = false,
+    val rootProbed: Boolean = false,
+    val isInMaintenance: Boolean = false,
+    val maintenanceRemainingSeconds: Long = 0L
+) {
+    /** True only when accessibility is both enabled in Settings AND actively connected. */
+    val accessibilityEnabled: Boolean
+        get() = accessibilitySettingEnabled && accessibilityServiceRunning
+
+    /** True when Android Settings lists the service as on, but the ROM killed the binder (zombie state). */
+    val isAccessibilityZombie: Boolean
+        get() = accessibilitySettingEnabled && !accessibilityServiceRunning
+
+    val highestTier: PrivilegeTier
+        get() = when {
+            isRootAvailable -> PrivilegeTier.ROOT
+            isDeviceOwner -> PrivilegeTier.DEVICE_OWNER
+            accessibilityEnabled -> PrivilegeTier.ACCESSIBILITY_ONLY
+            else -> PrivilegeTier.BASIC_UNCONFIGURED
+        }
+}
+
+/**
+ * Unified coordinator orchestrating Accessibility + Device Owner (DPC) + Root tiers
+ * and durable maintenance-mode relocking across reboots (including temporary Root unfreeze/refreeze).
+ */
+class GuardCoordinator(
+    private val context: Context,
+    private val settingsRepository: SettingsRepository,
+    val dpcController: DpcPolicyController,
+    val rootController: RootPolicyController
+) {
+    private val _status = MutableStateFlow(GuardStatusSnapshot())
+    val status: StateFlow<GuardStatusSnapshot> = _status.asStateFlow()
+
+    suspend fun refreshStatus(probeRoot: Boolean = false): GuardStatusSnapshot {
+        val currentSettings = settingsRepository.getCurrent()
+        val now = System.currentTimeMillis()
+        val prev = _status.value
+        val isRoot = if (probeRoot) rootController.isRootAvailable() else prev.isRootAvailable
+        val rootProbed = prev.rootProbed || probeRoot
+
+        val snapshot = GuardStatusSnapshot(
+            accessibilitySettingEnabled = isAccessibilitySettingEnabled(),
+            accessibilityServiceRunning = QingxiangAccessibilityService.instance != null,
+            notificationListenerEnabled = isNotificationListenerEnabled(),
+            isDefaultHome = isDefaultHomeLauncher(),
+            isDeviceOwner = dpcController.isDeviceOwner(),
+            isRootAvailable = isRoot,
+            rootProbed = rootProbed,
+            isInMaintenance = currentSettings.guard.isInMaintenance(now),
+            maintenanceRemainingSeconds = currentSettings.guard.remainingMaintenanceSeconds(now)
+        )
+        _status.value = snapshot
+        return snapshot
+    }
+
+    suspend fun enterMaintenanceMode(durationMinutes: Int): Result<String> {
+        val safeMinutes = durationMinutes.coerceIn(1, 60)
+        val durationMs = safeMinutes * 60_000L
+        val untilEpochMs = System.currentTimeMillis() + durationMs
+
+        val currentGuard = settingsRepository.getCurrent().guard
+        val tempUnfrozen = mutableSetOf<String>()
+
+        if (dpcController.isDeviceOwner()) {
+            dpcController.setMaintenanceInstallUnlocked(true)
+        }
+
+        // Temporarily unfreeze Root-frozen stores/installers if guardian needs them during maintenance
+        if (_status.value.isRootAvailable && currentGuard.rootFrozenPackages.isNotEmpty()) {
+            for (pkg in currentGuard.rootFrozenPackages) {
+                if (rootController.unfreezePackage(pkg).isSuccess) {
+                    tempUnfrozen.add(pkg)
+                }
+            }
+        }
+
+        settingsRepository.updateGuardSettings {
+            it.copy(
+                maintenanceDurationMinutes = safeMinutes,
+                maintenanceUntilEpochMs = untilEpochMs,
+                maintenanceTempUnfrozenPackages = tempUnfrozen
+            )
+        }
+        MaintenanceRelockWorker.scheduleRelock(context, durationMs)
+        refreshStatus(probeRoot = false)
+        return Result.success("已开启 $safeMinutes 分钟维护模式，到期自动重新锁死安装权限")
+    }
+
+    suspend fun exitMaintenanceModeAndRelock(): Result<String> {
+        val currentGuard = settingsRepository.getCurrent().guard
+        val toRefreeze = currentGuard.maintenanceTempUnfrozenPackages
+
+        if (dpcController.isDeviceOwner()) {
+            dpcController.setMaintenanceInstallUnlocked(false)
+        }
+
+        if (toRefreeze.isNotEmpty() && rootController.isRootAvailable()) {
+            for (pkg in toRefreeze) {
+                rootController.freezePackage(pkg)
+            }
+        }
+
+        settingsRepository.updateGuardSettings {
+            it.copy(
+                maintenanceUntilEpochMs = 0L,
+                maintenanceTempUnfrozenPackages = emptySet()
+            )
+        }
+        MaintenanceRelockWorker.cancelRelock(context)
+        refreshStatus(probeRoot = false)
+        return Result.success("已结束维护模式并恢复全面防护")
+    }
+
+    /**
+     * Reconciles persisted maintenance timestamp after app restart or phone reboot.
+     */
+    suspend fun reconcileMaintenanceState() {
+        val guard = settingsRepository.getCurrent().guard
+        val now = System.currentTimeMillis()
+        if (guard.maintenanceUntilEpochMs > 0L) {
+            val remainingSec = guard.remainingMaintenanceSeconds(now)
+            if (remainingSec <= 0L) {
+                exitMaintenanceModeAndRelock()
+            } else {
+                MaintenanceRelockWorker.scheduleRelock(context, remainingSec * 1_000L)
+            }
+        } else if (dpcController.isDeviceOwner()) {
+            dpcController.applyHardLockdown()
+        }
+        refreshStatus(probeRoot = false)
+    }
+
+    fun isAccessibilitySettingEnabled(): Boolean {
+        val expected = ComponentName(context, QingxiangAccessibilityService::class.java)
+        val enabledServices = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        return enabledServices.split(":").any { raw ->
+            val parsed = ComponentName.unflattenFromString(raw.trim())
+            parsed == expected
+        }
+    }
+
+    fun isNotificationListenerEnabled(): Boolean {
+        val expected = ComponentName(context, WeChatCallNotificationListener::class.java)
+        val flat = Settings.Secure.getString(
+            context.contentResolver,
+            "enabled_notification_listeners"
+        ) ?: return false
+        return flat.split(":").any { raw ->
+            val parsed = ComponentName.unflattenFromString(raw.trim())
+            parsed == expected
+        }
+    }
+
+    fun isDefaultHomeLauncher(): Boolean {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val resolveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.resolveActivity(
+                intent,
+                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+        }
+        return resolveInfo?.activityInfo?.packageName == context.packageName
+    }
+}

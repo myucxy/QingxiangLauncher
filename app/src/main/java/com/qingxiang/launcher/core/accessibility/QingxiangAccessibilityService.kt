@@ -1,0 +1,489 @@
+package com.qingxiang.launcher.core.accessibility
+
+import android.accessibilityservice.AccessibilityService
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import com.qingxiang.launcher.QingxiangApp
+import com.qingxiang.launcher.core.guard.rules.GuardDecision
+import com.qingxiang.launcher.core.guard.rules.GuardRuleEngine
+import com.qingxiang.launcher.core.wechat.UiNodeSnapshot
+import com.qingxiang.launcher.core.wechat.UiScreenSnapshot
+import com.qingxiang.launcher.core.wechat.WeChatAutomationCommand
+import com.qingxiang.launcher.core.wechat.WeChatCallRequest
+import com.qingxiang.launcher.core.wechat.WeChatCallStage
+import com.qingxiang.launcher.core.wechat.WeChatCallStateMachine
+import com.qingxiang.launcher.core.wechat.WeChatRuleConfig
+import com.qingxiang.launcher.data.db.BlockLogEntity
+import com.qingxiang.launcher.data.db.CallActionType
+import com.qingxiang.launcher.data.db.FamilyContactEntity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.concurrent.ConcurrentHashMap
+
+sealed interface WeChatCallUiState {
+    data object Idle : WeChatCallUiState
+    data class Dialing(val displayName: String, val actionLabel: String, val statusText: String) :
+        WeChatCallUiState
+    data class Failed(val reason: String) : WeChatCallUiState
+}
+
+/**
+ * Unified Accessibility Service handling:
+ * 1. WeChat one-tap video/voice call automation (semantic state machine + deterministic timeout watchdog)
+ * 2. Multi-vendor installer, deceptive download popup, and splash ad blocking
+ * 3. Fallback detection for full-screen WeChat incoming call UI voice announcement
+ */
+class QingxiangAccessibilityService : AccessibilityService() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val guardEngine = GuardRuleEngine()
+    private val logThrottleMap = ConcurrentHashMap<String, Long>()
+
+    @Volatile
+    private var stateMachine: WeChatCallStateMachine = WeChatCallStateMachine()
+    @Volatile
+    private var activeRuleConfig: WeChatRuleConfig = WeChatRuleConfig()
+    @Volatile
+    private var callWatchdogJob: Job? = null
+    @Volatile
+    private var lastTraverseTimeMs: Long = 0L
+    @Volatile
+    private var weChatIncomingScreenVisible: Boolean = false
+
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        instance = this
+        scope.launch {
+            (applicationContext as? QingxiangApp)?.guardCoordinator?.refreshStatus(probeRoot = false)
+        }
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val evt = event ?: return
+        val pkg = evt.packageName?.toString().orEmpty()
+        if (pkg.isBlank()) return
+
+        val now = System.currentTimeMillis()
+        val isWeChatActive = isWeChatAutomationRunning()
+
+        // Properly throttle frequent content-changed events to protect battery and main thread
+        if (evt.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            val minGapMs = if (isWeChatActive) 160L else 260L
+            if (now - lastTraverseTimeMs < minGapMs) return
+        }
+        lastTraverseTimeMs = now
+
+        evaluateCurrentRootWindow(pkg, evt.className?.toString().orEmpty(), now)
+    }
+
+    private fun evaluateCurrentRootWindow(pkg: String, className: String, now: Long) {
+        val root = rootInActiveWindow ?: return
+        val nodeRefs = HashMap<Int, AccessibilityNodeInfo>(128)
+        try {
+            val snapshot = buildSnapshot(pkg, className, root, nodeRefs)
+
+            // 1. Active WeChat outgoing call automation takes priority
+            if (isWeChatAutomationRunning()) {
+                handleWeChatAutomation(stateMachine, snapshot, nodeRefs, now)
+                return
+            }
+
+            // 2. Fallback WeChat incoming call screen announcement
+            if (pkg == WECHAT_PACKAGE) {
+                handleWeChatIncomingFallback(snapshot)
+            } else if (weChatIncomingScreenVisible) {
+                weChatIncomingScreenVisible = false
+                (applicationContext as? QingxiangApp)?.incomingCallCoordinator?.onWeChatIncomingScreenDismissed()
+            }
+
+            // 3. Guard Engine: block illegal installers, deceptive downloads, and splash ads
+            handleGuardEvaluation(snapshot, nodeRefs, now)
+        } finally {
+            recycleNodes(root, nodeRefs)
+        }
+    }
+
+    private fun isWeChatAutomationRunning(): Boolean {
+        val st = stateMachine.stage
+        return st != WeChatCallStage.IDLE && st != WeChatCallStage.COMPLETED && st != WeChatCallStage.FAILED
+    }
+
+    private fun handleWeChatAutomation(
+        sm: WeChatCallStateMachine,
+        snapshot: UiScreenSnapshot,
+        nodeRefs: Map<Int, AccessibilityNodeInfo>,
+        now: Long
+    ) {
+        val cmd = sm.onScreenUpdated(snapshot, now)
+        when (cmd) {
+            is WeChatAutomationCommand.ClickNode -> {
+                val targetNode = nodeRefs[cmd.nodeId]
+                if (targetNode != null) {
+                    clickNodeOrClickableParent(targetNode)
+                }
+                val req = sm.activeRequest
+                if (req != null) {
+                    if (sm.stage == WeChatCallStage.COMPLETED) {
+                        finishWeChatAutomationSuccess()
+                    } else {
+                        _weChatCallState.value = WeChatCallUiState.Dialing(
+                            displayName = req.displayName,
+                            actionLabel = req.callType.label,
+                            statusText = cmd.note
+                        )
+                    }
+                }
+            }
+
+            is WeChatAutomationCommand.InputText -> {
+                val targetNode = nodeRefs[cmd.nodeId]
+                if (targetNode != null) {
+                    targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    val args = Bundle().apply {
+                        putCharSequence(
+                            AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                            cmd.text
+                        )
+                    }
+                    targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                }
+                sm.activeRequest?.let { req ->
+                    _weChatCallState.value = WeChatCallUiState.Dialing(
+                        displayName = req.displayName,
+                        actionLabel = req.callType.label,
+                        statusText = cmd.note
+                    )
+                }
+            }
+
+            is WeChatAutomationCommand.PerformBack -> {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                sm.activeRequest?.let { req ->
+                    _weChatCallState.value = WeChatCallUiState.Dialing(
+                        displayName = req.displayName,
+                        actionLabel = req.callType.label,
+                        statusText = cmd.note
+                    )
+                }
+            }
+
+            is WeChatAutomationCommand.Completed -> finishWeChatAutomationSuccess()
+            is WeChatAutomationCommand.Failed -> finishWeChatAutomationFailed(cmd.reason)
+            WeChatAutomationCommand.Wait -> Unit
+        }
+    }
+
+    private fun finishWeChatAutomationSuccess() {
+        callWatchdogJob?.cancel()
+        callWatchdogJob = null
+        stateMachine.reset()
+        _weChatCallState.value = WeChatCallUiState.Idle
+    }
+
+    private fun finishWeChatAutomationFailed(reason: String) {
+        callWatchdogJob?.cancel()
+        callWatchdogJob = null
+        stateMachine.reset()
+        _weChatCallState.value = WeChatCallUiState.Failed(reason)
+        val app = applicationContext as? QingxiangApp ?: return
+        val ttsPrefs = app.cachedSettings.tts
+        if (ttsPrefs.masterEnabled) {
+            app.ttsManager.speakImmediate(reason, ttsPrefs.speechRate)
+        }
+    }
+
+    private fun handleWeChatIncomingFallback(snapshot: UiScreenSnapshot) {
+        val app = applicationContext as? QingxiangApp ?: return
+        val ruleCfg = WeChatRuleConfig.fromJsonOrDefault(app.cachedSettings.guard.customWeChatRuleJson)
+        val combinedText = snapshot.nodes.joinToString(" ") { "${it.text} ${it.contentDescription}" }
+        val isIncomingUi = ruleCfg.incomingCallTokens.any { combinedText.contains(it, ignoreCase = true) }
+
+        if (!isIncomingUi) {
+            if (weChatIncomingScreenVisible) {
+                weChatIncomingScreenVisible = false
+                app.incomingCallCoordinator.onWeChatIncomingScreenDismissed()
+            }
+            return
+        }
+
+        weChatIncomingScreenVisible = true
+        val candidateTitle = snapshot.nodes.firstOrNull { node ->
+            val t = node.text.trim()
+            t.length in 1..20 &&
+                !t.matches(TIME_OR_NUMBER_ONLY_REGEX) &&
+                !t.contains("邀请") &&
+                !t.contains("接听") &&
+                !t.contains("挂断") &&
+                !t.contains("切到语音") &&
+                !t.contains("视频通话") &&
+                !t.contains("语音通话") &&
+                !t.contains("静音") &&
+                !t.contains("免提")
+        }?.text
+
+        app.incomingCallCoordinator.onWeChatIncomingScreenDetected(candidateTitle, combinedText)
+    }
+
+    private fun handleGuardEvaluation(
+        snapshot: UiScreenSnapshot,
+        nodeRefs: Map<Int, AccessibilityNodeInfo>,
+        now: Long
+    ) {
+        val app = applicationContext as? QingxiangApp ?: return
+        val settings = app.cachedSettings
+        val guardSettings = settings.guard
+        val isMaintenance = guardSettings.isInMaintenance(now)
+
+        val decision = guardEngine.evaluate(
+            screen = snapshot,
+            settings = guardSettings,
+            isMaintenanceMode = isMaintenance,
+            isWeChatAutomationActive = isWeChatAutomationRunning()
+        )
+
+        when (decision) {
+            GuardDecision.Allow -> Unit
+            is GuardDecision.ClickNode -> {
+                nodeRefs[decision.nodeId]?.let { clickNodeOrClickableParent(it) }
+                recordBlockLog(app, snapshot.packageName, decision.ruleId, decision.reason, "自动点击取消/跳过", now)
+            }
+
+            is GuardDecision.PerformBack -> {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                recordBlockLog(app, snapshot.packageName, decision.ruleId, decision.reason, "自动返回拦截", now)
+            }
+        }
+    }
+
+    private fun recordBlockLog(
+        app: QingxiangApp,
+        pkg: String,
+        ruleId: String,
+        reason: String,
+        action: String,
+        now: Long
+    ) {
+        val key = "$pkg:$ruleId"
+        val prev = logThrottleMap[key] ?: 0L
+        if (now - prev < 3_000L) return
+        logThrottleMap[key] = now
+
+        scope.launch {
+            val label = runCatching {
+                val ai = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0L))
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getApplicationInfo(pkg, 0)
+                }
+                packageManager.getApplicationLabel(ai).toString()
+            }.getOrDefault(pkg)
+
+            app.database.blockLogDao().insert(
+                BlockLogEntity(
+                    timestamp = now,
+                    packageName = pkg,
+                    appLabel = label,
+                    ruleId = ruleId,
+                    reason = reason,
+                    actionTaken = action
+                )
+            )
+            app.database.blockLogDao().trimOld(500)
+        }
+    }
+
+    fun startWeChatCall(
+        contact: FamilyContactEntity,
+        actionType: CallActionType,
+        ruleConfig: WeChatRuleConfig
+    ): Boolean {
+        val primaryName = contact.wechatSearchName.ifBlank { contact.displayName }.trim()
+        if (primaryName.isBlank()) {
+            _weChatCallState.value = WeChatCallUiState.Failed("请先在子女后台填写该亲友的微信名称")
+            return false
+        }
+
+        val launchIntent = packageManager.getLaunchIntentForPackage(ruleConfig.wechatPackage)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        if (launchIntent == null) {
+            _weChatCallState.value = WeChatCallUiState.Failed("未检测到微信，请先安装微信")
+            return false
+        }
+
+        callWatchdogJob?.cancel()
+        activeRuleConfig = ruleConfig
+        val machine = WeChatCallStateMachine(ruleConfig)
+        machine.start(
+            WeChatCallRequest(
+                displayName = contact.displayName,
+                primaryWeChatName = primaryName,
+                backupWeChatName = contact.wechatBackupName,
+                callType = actionType,
+                startedAtMs = System.currentTimeMillis()
+            )
+        )
+        stateMachine = machine
+        _weChatCallState.value = WeChatCallUiState.Dialing(
+            displayName = contact.displayName,
+            actionLabel = actionType.label,
+            statusText = "正在打开微信..."
+        )
+
+        // Deterministic watchdog: ticks every 1.2s so backup-name search and timeout work even with 0 UI events
+        callWatchdogJob = mainScope.launch {
+            while (isActive && isWeChatAutomationRunning()) {
+                delay(1_200L)
+                if (!isWeChatAutomationRunning()) break
+                val now = System.currentTimeMillis()
+                val req = stateMachine.activeRequest ?: break
+                if (now - req.startedAtMs > ruleConfig.callTimeoutMs) {
+                    finishWeChatAutomationFailed("打开微信超时，请稍后再试")
+                    break
+                }
+                val activePkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+                if (activePkg == ruleConfig.wechatPackage) {
+                    evaluateCurrentRootWindow(activePkg, "", now)
+                }
+            }
+        }
+
+        return runCatching {
+            startActivity(launchIntent)
+            true
+        }.getOrElse {
+            finishWeChatAutomationFailed("打开微信失败，请检查权限")
+            false
+        }
+    }
+
+    fun cancelActiveWeChatCall() {
+        callWatchdogJob?.cancel()
+        callWatchdogJob = null
+        stateMachine.reset()
+        _weChatCallState.value = WeChatCallUiState.Idle
+    }
+
+    private fun buildSnapshot(
+        packageName: String,
+        className: String,
+        root: AccessibilityNodeInfo,
+        nodeRefs: MutableMap<Int, AccessibilityNodeInfo>
+    ): UiScreenSnapshot {
+        val nodes = ArrayList<UiNodeSnapshot>(96)
+        var nextId = 1
+
+        fun traverse(node: AccessibilityNodeInfo, depth: Int) {
+            val id = nextId++
+            nodeRefs[id] = node
+            nodes.add(
+                UiNodeSnapshot(
+                    id = id,
+                    text = node.text?.toString().orEmpty(),
+                    contentDescription = node.contentDescription?.toString().orEmpty(),
+                    className = node.className?.toString().orEmpty(),
+                    viewIdResourceName = node.viewIdResourceName.orEmpty(),
+                    clickable = node.isClickable,
+                    editable = node.isEditable
+                )
+            )
+            // Check limits BEFORE calling getChild(i) so we never leak unreferenced AccessibilityNodeInfo instances
+            if (depth >= 24 || nextId >= 280) return
+            val childCount = node.childCount
+            for (i in 0 until childCount) {
+                if (nextId >= 280) break
+                val child = node.getChild(i) ?: continue
+                traverse(child, depth + 1)
+            }
+        }
+
+        traverse(root, 0)
+        return UiScreenSnapshot(packageName = packageName, className = className, nodes = nodes)
+    }
+
+    private fun clickNodeOrClickableParent(node: AccessibilityNodeInfo): Boolean {
+        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        var parent = node.parent
+        var hops = 0
+        while (parent != null && hops < 5) {
+            val clicked = parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val nextParent = parent.parent
+            safeRecycle(parent)
+            if (clicked) {
+                if (nextParent != null) safeRecycle(nextParent)
+                return true
+            }
+            parent = nextParent
+            hops++
+        }
+        if (parent != null) safeRecycle(parent)
+        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
+    private fun recycleNodes(root: AccessibilityNodeInfo, nodeRefs: Map<Int, AccessibilityNodeInfo>) {
+        // Android 14+ (API 34) deprecated recycling and manages AccessibilityNodeInfo lifecycle automatically
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        val seen = Collections.newSetFromMap(IdentityHashMap<AccessibilityNodeInfo, Boolean>(nodeRefs.size + 1))
+        for (node in nodeRefs.values) {
+            if (seen.add(node)) {
+                safeRecycle(node)
+            }
+        }
+        if (seen.add(root)) {
+            safeRecycle(root)
+        }
+    }
+
+    private fun safeRecycle(node: AccessibilityNodeInfo) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            @Suppress("DEPRECATION")
+            runCatching { node.recycle() }
+        }
+    }
+
+    override fun onInterrupt() {
+        cancelActiveWeChatCall()
+    }
+
+    override fun onDestroy() {
+        callWatchdogJob?.cancel()
+        if (instance === this) instance = null
+        scope.cancel()
+        mainScope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val WECHAT_PACKAGE = "com.tencent.mm"
+        private val TIME_OR_NUMBER_ONLY_REGEX = Regex("^[0-9:：\\s%-]+$")
+
+        @Volatile
+        var instance: QingxiangAccessibilityService? = null
+            private set
+
+        private val _weChatCallState = MutableStateFlow<WeChatCallUiState>(WeChatCallUiState.Idle)
+        val weChatCallState: StateFlow<WeChatCallUiState> = _weChatCallState.asStateFlow()
+
+        fun dismissWeChatCallFeedback() {
+            _weChatCallState.value = WeChatCallUiState.Idle
+        }
+    }
+}

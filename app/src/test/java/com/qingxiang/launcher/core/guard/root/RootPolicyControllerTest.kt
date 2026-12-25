@@ -1,0 +1,120 @@
+package com.qingxiang.launcher.core.guard.root
+
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private class FakeShellExecutor(
+    private val existingAccessibilityServices: String = "com.other.app/.OtherService",
+    private val failSettingsGet: Boolean = false
+) : ShellExecutor {
+    val executedCommands = mutableListOf<String>()
+
+    override suspend fun isRootAvailable(): Boolean = true
+
+    override suspend fun execRoot(command: String, timeoutSeconds: Long): ShellResult {
+        executedCommands.add(command)
+        return if (command == "settings get secure enabled_accessibility_services") {
+            if (failSettingsGet) ShellResult(1, "", "permission denied")
+            else ShellResult(0, existingAccessibilityServices, "")
+        } else {
+            ShellResult(0, "ok", "")
+        }
+    }
+}
+
+class RootPolicyControllerTest {
+
+    @Test
+    fun `rejects shell injection attempts in package names and DNS hostnames`() = runTest {
+        val fakeShell = FakeShellExecutor()
+        val controller = RootPolicyController("com.qingxiang.launcher", fakeShell)
+
+        assertTrue(controller.freezePackage("com.evil.app; rm -rf /").isFailure)
+        assertTrue(controller.freezePackage("com.evil.app && id").isFailure)
+        assertTrue(controller.unfreezePackage("bad package").isFailure)
+        assertTrue(controller.setPrivateDnsAdBlock("dns.evil.com; reboot").isFailure)
+        assertTrue(fakeShell.executedCommands.isEmpty())
+    }
+
+    @Test
+    fun `protects critical system packages, vendor security centers, IME, TTS, and WeChat from accidental freeze`() = runTest {
+        val fakeShell = FakeShellExecutor()
+        val controller = RootPolicyController("com.qingxiang.launcher", fakeShell)
+
+        val criticalList = listOf(
+            "com.tencent.mm",
+            "com.android.systemui",
+            "com.qingxiang.launcher",
+            "com.android.providers.contacts",
+            "com.android.permissioncontroller",
+            "com.miui.securitycenter",
+            "com.coloros.safecenter",
+            "com.vivo.permissionmanager",
+            "com.google.android.tts",
+            "com.google.android.dialer",
+            "com.google.android.contacts",
+            "com.google.android.gms"
+        )
+        for (pkg in criticalList) {
+            assertTrue("Expected $pkg to be protected", controller.freezePackage(pkg).isFailure)
+        }
+        assertTrue(fakeShell.executedCommands.isEmpty())
+    }
+
+    @Test
+    fun `freezes and unfreezes legitimate risk app stores safely`() = runTest {
+        val fakeShell = FakeShellExecutor()
+        val controller = RootPolicyController("com.qingxiang.launcher", fakeShell)
+
+        assertTrue(controller.freezePackage("com.xiaomi.market").isSuccess)
+        assertTrue(controller.unfreezePackage("com.xiaomi.market").isSuccess)
+        assertEquals(
+            listOf(
+                "pm disable-user --user 0 com.xiaomi.market",
+                "pm enable com.xiaomi.market"
+            ),
+            fakeShell.executedCommands
+        )
+    }
+
+    @Test
+    fun `keep alive filters injected tokens, deduplicates short form, and sets Android Home role`() = runTest {
+        val poisonedSetting = "com.existing.tool/.KeepMeService:bad' ; rm -rf / ; echo ':com.qingxiang.launcher/.core.accessibility.QingxiangAccessibilityService"
+        val fakeShell = FakeShellExecutor(poisonedSetting)
+        val controller = RootPolicyController("com.qingxiang.launcher", fakeShell)
+
+        val result = controller.applySelfProtectionAndKeepAlive()
+        assertTrue(result.isSuccess)
+        val putCmd = fakeShell.executedCommands.first { it.startsWith("settings put secure enabled_accessibility_services") }
+        assertTrue(putCmd.contains("com.existing.tool/.KeepMeService"))
+        assertFalse(putCmd.contains("rm -rf"))
+        assertFalse(putCmd.contains("'"))
+        // Should NOT duplicate QingxiangAccessibilityService when short form already exists
+        assertEquals(1, putCmd.split("QingxiangAccessibilityService").size - 1)
+        assertTrue(fakeShell.executedCommands.any { it.contains("appops set com.qingxiang.launcher ACCESS_RESTRICTED_SETTINGS allow") })
+        assertTrue(fakeShell.executedCommands.any { it.contains("cmd appops set com.qingxiang.launcher RUN_ANY_IN_BACKGROUND allow") })
+        assertTrue(fakeShell.executedCommands.any { it.contains("cmd role add-role-holder --user 0 android.app.role.HOME com.qingxiang.launcher") })
+    }
+
+    @Test
+    fun `keep alive aborts cleanly if reading existing accessibility settings fails`() = runTest {
+        val fakeShell = FakeShellExecutor(failSettingsGet = true)
+        val controller = RootPolicyController("com.qingxiang.launcher", fakeShell)
+
+        val result = controller.applySelfProtectionAndKeepAlive()
+        assertTrue(result.isFailure)
+        assertEquals(1, fakeShell.executedCommands.size)
+    }
+
+    @Test
+    fun `validates private DNS hostnames accurately`() {
+        assertTrue(ProtectedPackages.isValidDnsHostname("dns.adguard-dns.com"))
+        assertTrue(ProtectedPackages.isValidDnsHostname("dns.alidns.com"))
+        assertFalse(ProtectedPackages.isValidDnsHostname("localhost"))
+        assertFalse(ProtectedPackages.isValidDnsHostname("-bad.example.com"))
+        assertFalse(ProtectedPackages.isValidDnsHostname("dns.example.com/path"))
+    }
+}
