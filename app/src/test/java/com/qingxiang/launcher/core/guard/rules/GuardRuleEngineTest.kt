@@ -184,6 +184,19 @@ class GuardRuleEngineTest {
             GuardDecision.Allow,
             engine.evaluate(playStore, defaultSettings, isMaintenanceMode = true, isWeChatAutomationActive = false)
         )
+        // Third-party store (Tencent App Store / 应用宝) blocked outside maintenance
+        val qqDownloader = UiScreenSnapshot(
+            packageName = "com.tencent.android.qqdownloader",
+            nodes = listOf(UiNodeSnapshot(id = 1, text = "立即安装", clickable = true))
+        )
+        assertTrue(
+            engine.evaluate(qqDownloader, defaultSettings, isMaintenanceMode = false, isWeChatAutomationActive = false)
+                is GuardDecision.PerformBack
+        )
+        assertEquals(
+            GuardDecision.Allow,
+            engine.evaluate(qqDownloader, defaultSettings, isMaintenanceMode = true, isWeChatAutomationActive = false)
+        )
     }
 
     @Test

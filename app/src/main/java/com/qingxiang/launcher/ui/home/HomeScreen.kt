@@ -736,7 +736,7 @@ private fun ClockStatusHeader(
                 text = if (lunarText.isNotBlank()) "$dateText · $lunarText" else dateText,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(10.dp))

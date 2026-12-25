@@ -46,6 +46,7 @@ object ProtectedPackages {
         "com.iflytek.inputmethod",
         "com.tencent.wetype",
         "com.google.android.tts",
+        "com.k2fsa.sherpa.onnx.tts.engine",
         "com.iflytek.speechsuite",
         "com.xiaomi.mibrain.speech",
         "com.tencent.mm",
@@ -85,7 +86,14 @@ object ProtectedPackages {
         RiskAppCandidate("com.android.vending", "Google Play 商店", "应用商店"),
         RiskAppCandidate("com.android.chrome", "Chrome 浏览器", "浏览器"),
         RiskAppCandidate("org.lineageos.jelly", "AOSP / Lineage 浏览器", "浏览器"),
-        RiskAppCandidate("org.chromium.webview_shell", "WebView 浏览器", "浏览器")
+        RiskAppCandidate("org.chromium.webview_shell", "WebView 浏览器", "浏览器"),
+        // Common 3rd-party / other Chinese app stores
+        RiskAppCandidate("com.tencent.android.qqdownloader", "应用宝", "应用商店"),
+        RiskAppCandidate("com.wandoujia.phoenix2", "豌豆荚", "应用商店"),
+        RiskAppCandidate("com.qihoo.appstore", "360 手机助手", "应用商店"),
+        RiskAppCandidate("com.baidu.appsearch", "百度手机助手", "应用商店"),
+        RiskAppCandidate("com.huawei.appmarket", "华为应用市场", "应用商店"),
+        RiskAppCandidate("com.hihonor.appmarket", "荣耀应用市场", "应用商店")
     )
 
     fun isValidPackageName(packageName: String): Boolean {

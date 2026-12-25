@@ -93,7 +93,8 @@ class LunarisSeniorOptimizer(
             "com.android.deskclock",
             "com.google.android.deskclock",
             "com.android.settings",
-            "com.android.systemui"
+            "com.android.systemui",
+            "com.k2fsa.sherpa.onnx.tts.engine"
         )
     }
 
@@ -165,6 +166,8 @@ class LunarisSeniorOptimizer(
             commands.add("桌面后台保活" to "cmd appops set $appPackageName RUN_ANY_IN_BACKGROUND allow")
             commands.add("微信防休眠" to "dumpsys deviceidle whitelist +com.tencent.mm")
             commands.add("微信后台保活" to "cmd appops set com.tencent.mm RUN_ANY_IN_BACKGROUND allow")
+            commands.add("离线TTS防休眠" to "dumpsys deviceidle whitelist +com.k2fsa.sherpa.onnx.tts.engine")
+            commands.add("离线TTS后台播放" to "cmd appops set com.k2fsa.sherpa.onnx.tts.engine RUN_ANY_IN_BACKGROUND allow")
             commands.add("关闭勿扰模式" to "cmd notification set_dnd off")
             commands.add("开启来电震动" to "settings put system vibrate_when_ringing 1")
         }
