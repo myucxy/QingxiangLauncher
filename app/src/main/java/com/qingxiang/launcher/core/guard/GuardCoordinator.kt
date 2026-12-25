@@ -87,14 +87,18 @@ class GuardCoordinator(
         }
 
         if (isRoot && currentSettings.isSetupCompleted &&
-            currentSettings.guard.rootAutoHealEnabled &&
             !currentSettings.guard.isInMaintenance(now)
         ) {
-            autoHealWithRootLocked(
-                isRootAvailable = true,
-                allowZombieRebind = true,
-                reapplyFrozenPackages = emptySet()
-            )
+            if (currentSettings.guard.rootAutoHealEnabled) {
+                autoHealWithRootLocked(
+                    isRootAvailable = true,
+                    allowZombieRebind = true,
+                    reapplyFrozenPackages = emptySet()
+                )
+            }
+            if (currentSettings.guard.keepMobileDataOff && isMobileDataSettingEnabled()) {
+                rootController.setMobileDataEnabled(false)
+            }
         }
 
         val snapshot = GuardStatusSnapshot(
@@ -204,7 +208,21 @@ class GuardCoordinator(
                 reapplyFrozenPackages = guard.rootFrozenPackages
             )
         }
+        if (guard.keepMobileDataOff) {
+            if (dpcController.isDeviceOwner()) {
+                dpcController.setMobileNetworkConfigLocked(true)
+            }
+            if (isRoot) {
+                rootController.setMobileDataEnabled(false)
+            }
+        }
         refreshStatus(probeRoot = shouldProbeRoot)
+    }
+
+    fun isMobileDataSettingEnabled(): Boolean {
+        return runCatching {
+            Settings.Global.getInt(context.contentResolver, "mobile_data", 0) != 0
+        }.getOrDefault(false)
     }
 
     /**

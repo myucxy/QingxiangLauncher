@@ -91,6 +91,17 @@ class DpcPolicyController(private val context: Context) {
         }
     }
 
+    fun setMobileNetworkConfigLocked(locked: Boolean): Result<String> {
+        if (!isDeviceOwner()) {
+            return Result.failure(IllegalStateException("未激活 Device Owner"))
+        }
+        return runCatching {
+            setRestriction(UserManager.DISALLOW_CONFIG_MOBILE_NETWORKS, locked)
+            if (locked) "Device Owner 已锁定移动网络开关（防老人误开流量）"
+            else "Device Owner 已解除移动网络开关锁定"
+        }
+    }
+
     fun clearDeviceOwnerForUninstall(trackedHiddenPackages: Set<String> = emptySet()): Result<String> {
         if (!isDeviceOwner()) {
             return Result.failure(IllegalStateException("当前未激活 Device Owner"))

@@ -184,6 +184,7 @@ fun AdminScreen(
     onClearDpcOwner: () -> Unit,
     onApplyRootKeepAlive: () -> Unit,
     onToggleRootAutoHeal: (Boolean) -> Unit,
+    onToggleKeepMobileDataOff: (Boolean) -> Unit,
     onToggleRootFreezePkg: (String, Boolean) -> Unit,
     onToggleRootPrivateDns: (Boolean, String) -> Unit,
     onApplyLunarisOptimization: (LunarisOptimizationOptions) -> Unit,
@@ -322,6 +323,7 @@ fun AdminScreen(
                         onClearDpcOwner = onClearDpcOwner,
                         onApplyRootKeepAlive = onApplyRootKeepAlive,
                         onToggleRootAutoHeal = onToggleRootAutoHeal,
+                        onToggleKeepMobileDataOff = onToggleKeepMobileDataOff,
                         onToggleRootFreezePkg = onToggleRootFreezePkg,
                         onToggleRootPrivateDns = onToggleRootPrivateDns,
                         onApplyLunarisOptimization = onApplyLunarisOptimization,
@@ -1223,6 +1225,7 @@ private fun GuardAndHealthTab(
     onClearDpcOwner: () -> Unit,
     onApplyRootKeepAlive: () -> Unit,
     onToggleRootAutoHeal: (Boolean) -> Unit,
+    onToggleKeepMobileDataOff: (Boolean) -> Unit,
     onToggleRootFreezePkg: (String, Boolean) -> Unit,
     onToggleRootPrivateDns: (Boolean, String) -> Unit,
     onApplyLunarisOptimization: (LunarisOptimizationOptions) -> Unit,
@@ -1357,6 +1360,14 @@ private fun GuardAndHealthTab(
                 maintenanceRemainingSec = maintenanceRemainingSec,
                 onEnterMaintenance = onEnterMaintenance,
                 onExitMaintenance = onExitMaintenance
+            )
+        }
+
+        item(key = "mobile_data_guard_card") {
+            MobileDataGuardCard(
+                keepMobileDataOff = guard.keepMobileDataOff,
+                guardStatus = guardStatus,
+                onToggleKeepMobileDataOff = onToggleKeepMobileDataOff
             )
         }
 
@@ -2193,6 +2204,57 @@ private fun LunarisOptimizationCard(
                 Text("免 Root？复制电脑端 ADB 一键优化命令")
             }
         }
+    }
+}
+
+@Composable
+private fun MobileDataGuardCard(
+    keepMobileDataOff: Boolean,
+    guardStatus: GuardStatusSnapshot,
+    onToggleKeepMobileDataOff: (Boolean) -> Unit
+) {
+    AdminSectionCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("防跑流量保护（移动数据管控）", style = MaterialTheme.typography.titleMedium)
+            StatusPill(
+                text = if (keepMobileDataOff) "已锁定关闭" else "未限制",
+                containerColor = if (keepMobileDataOff) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+                contentColor = if (keepMobileDataOff) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+        }
+        SwitchRow(
+            title = "默认始终关闭移动数据",
+            subtitle = "防止老人离开 Wi-Fi 误跑高额流量（正常拨打/接听电话与收发短信完全不受影响）；重启或误触后自动保持关闭。",
+            checked = keepMobileDataOff,
+            onCheckedChange = onToggleKeepMobileDataOff
+        )
+        val capabilityNote = when {
+            guardStatus.isRootAvailable && guardStatus.isDeviceOwner ->
+                "当前已具备 Root + DPC 双重锁死：立即关闭数据开关、禁止后台常连并锁死系统流量设置。"
+            guardStatus.isRootAvailable ->
+                "当前已具备 Root 权限：立即关闭数据开关并在重启/返回桌面时自动维持关闭。"
+            guardStatus.isDeviceOwner ->
+                "当前已具备 DPC 权限：开启后将锁定系统移动网络开关防误开（请先在系统设置中关闭一次移动数据）。"
+            else ->
+                "提示：开启 Root 或激活 Device Owner 后可自动强制关闭并防误开。"
+        }
+        Text(
+            text = capabilityNote,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

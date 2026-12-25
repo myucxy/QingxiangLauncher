@@ -113,6 +113,32 @@ class RootPolicyControllerTest {
     }
 
     @Test
+    fun `controls cellular mobile data cleanly via svc data and global settings`() = runTest {
+        val fakeShell = FakeShellExecutor()
+        val controller = RootPolicyController("com.qingxiang.launcher", fakeShell)
+
+        assertTrue(controller.setMobileDataEnabled(false).isSuccess)
+        assertEquals(
+            listOf(
+                "svc data disable",
+                "settings put global mobile_data 0",
+                "settings put global mobile_data_always_on 0"
+            ),
+            fakeShell.executedCommands
+        )
+
+        fakeShell.executedCommands.clear()
+        assertTrue(controller.setMobileDataEnabled(true).isSuccess)
+        assertEquals(
+            listOf(
+                "svc data enable",
+                "settings put global mobile_data 1"
+            ),
+            fakeShell.executedCommands
+        )
+    }
+
+    @Test
     fun `keep alive aborts cleanly if reading existing accessibility settings fails`() = runTest {
         val fakeShell = FakeShellExecutor(failSettingsGet = true)
         val controller = RootPolicyController("com.qingxiang.launcher", fakeShell)

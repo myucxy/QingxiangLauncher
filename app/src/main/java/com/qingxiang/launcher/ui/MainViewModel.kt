@@ -495,6 +495,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleKeepMobileDataOff(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateGuardSettings { it.copy(keepMobileDataOff = enabled) }
+            val isDpc = app.guardCoordinator.dpcController.isDeviceOwner()
+            val isRoot = app.guardCoordinator.status.value.isRootAvailable ||
+                app.guardCoordinator.rootController.isRootAvailable()
+
+            val results = mutableListOf<String>()
+            if (enabled) {
+                if (isRoot) {
+                    app.guardCoordinator.rootController.setMobileDataEnabled(false)
+                        .onSuccess { results.add("已强制关闭移动数据") }
+                        .onFailure { results.add(it.message ?: "Root 关闭移动数据失败") }
+                }
+                if (isDpc) {
+                    app.guardCoordinator.dpcController.setMobileNetworkConfigLocked(true)
+                        .onSuccess { results.add("已锁定移动网络开关防误开") }
+                }
+                if (!isRoot && !isDpc) {
+                    results.add("未检测到 Root/DPC，请在系统设置中手动关闭移动数据")
+                }
+            } else {
+                if (isDpc) {
+                    app.guardCoordinator.dpcController.setMobileNetworkConfigLocked(false)
+                        .onSuccess { results.add("已解锁移动网络设置") }
+                }
+                if (isRoot) {
+                    app.guardCoordinator.rootController.setMobileDataEnabled(true)
+                        .onSuccess { results.add("已恢复允许移动数据") }
+                        .onFailure { results.add(it.message ?: "恢复移动数据失败") }
+                }
+                if (results.isEmpty()) {
+                    results.add("已关闭移动数据强制拦截")
+                }
+            }
+            app.guardCoordinator.refreshStatus(probeRoot = false)
+            emitMessage(results.joinToString("；"))
+        }
+    }
+
     fun toggleRootAutoHeal(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepo.updateGuardSettings { it.copy(rootAutoHealEnabled = enabled) }

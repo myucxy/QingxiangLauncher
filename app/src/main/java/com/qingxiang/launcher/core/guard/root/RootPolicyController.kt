@@ -151,6 +151,39 @@ class RootPolicyController(
         }
     }
 
+    /**
+     * Enables or disables cellular mobile data via Root without affecting voice calls or SMS.
+     * Also disables mobile_data_always_on when turning off to prevent standby cellular data leaks.
+     */
+    suspend fun setMobileDataEnabled(enabled: Boolean): Result<String> {
+        val commands = if (!enabled) {
+            listOf(
+                "svc data disable",
+                "settings put global mobile_data 0",
+                "settings put global mobile_data_always_on 0"
+            )
+        } else {
+            listOf(
+                "svc data enable",
+                "settings put global mobile_data 1"
+            )
+        }
+        val failures = mutableListOf<String>()
+        for (cmd in commands) {
+            val res = shell.execRoot(cmd)
+            if (!res.isSuccess && !cmd.contains("mobile_data_always_on")) {
+                failures.add("${cmd.substringBefore(' ')}: ${res.stderr.ifBlank { "code=${res.exitCode}" }}")
+            }
+        }
+        return if (failures.isEmpty()) {
+            Result.success(
+                if (!enabled) "已关闭移动数据（通话与短信不受影响）" else "已恢复允许使用移动数据"
+            )
+        } else {
+            Result.failure(IllegalStateException("移动数据控制失败: ${failures.joinToString("; ")}"))
+        }
+    }
+
     companion object {
         internal fun canonicalComponentKey(token: String): String {
             val parts = token.split("/", limit = 2)

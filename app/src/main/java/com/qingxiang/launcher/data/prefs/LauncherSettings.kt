@@ -69,6 +69,7 @@ data class GuardSettings(
     val rootPrivateDnsHost: String = "dns.alidns.com",
     val rootPreviouslyGranted: Boolean = false,
     val rootAutoHealEnabled: Boolean = true,
+    val keepMobileDataOff: Boolean = false,
     val lunarisBackupJson: String = ""
 ) {
     fun isInMaintenance(nowEpochMs: Long = System.currentTimeMillis()): Boolean {

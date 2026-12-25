@@ -207,6 +207,7 @@ class MainActivity : ComponentActivity() {
                                         onClearDpcOwner = viewModel::clearDpcOwner,
                                         onApplyRootKeepAlive = viewModel::applyRootKeepAlive,
                                         onToggleRootAutoHeal = viewModel::toggleRootAutoHeal,
+                                        onToggleKeepMobileDataOff = viewModel::toggleKeepMobileDataOff,
                                         onToggleRootFreezePkg = viewModel::toggleRootFreezePackage,
                                         onToggleRootPrivateDns = viewModel::toggleRootPrivateDns,
                                         onApplyLunarisOptimization = viewModel::applyLunarisSeniorOptimization,
