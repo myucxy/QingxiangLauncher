@@ -25,6 +25,10 @@ data class FamilyContactEntity(
     val wechatSearchName: String = "",
     /** Optional fallback WeChat name in case the remark was renamed. */
     val wechatBackupName: String = "",
+    /** Official Android LauncherApps pinned shortcut ID from WeChat "Add to Home Screen" (0.1s direct chat). */
+    val wechatShortcutId: String = "",
+    /** True when received from WeChat "Add to Home Screen" / vCard share and awaiting guardian approval in Admin. */
+    val isPendingApproval: Boolean = false,
     /** Local file path under filesDir/avatars/ for custom cropped avatar image. */
     val avatarPath: String? = null,
     /** Fallback high-contrast ARGB background color when no custom photo is set. */

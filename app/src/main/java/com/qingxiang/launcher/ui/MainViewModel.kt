@@ -22,6 +22,7 @@ import com.qingxiang.launcher.core.tts.TtsManager
 import com.qingxiang.launcher.core.update.InstallLaunchResult
 import com.qingxiang.launcher.core.update.ManualUpdateUiState
 import com.qingxiang.launcher.core.update.RemoteReleaseInfo
+import com.qingxiang.launcher.core.wechat.PickedSystemContact
 import com.qingxiang.launcher.core.wechat.WeChatRuleConfig
 import com.qingxiang.launcher.data.db.BlockLogEntity
 import com.qingxiang.launcher.data.db.CallActionType
@@ -67,6 +68,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val contacts: StateFlow<List<FamilyContactEntity>> = db.familyContactDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val pendingContacts: StateFlow<List<FamilyContactEntity>> = db.familyContactDao().observePending()
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val pinnedApps: StateFlow<List<WhitelistAppEntity>> = db.whitelistAppDao().observePinned()
@@ -149,6 +153,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun createCameraCaptureUri(): Pair<Uri, File> = app.avatarStorageManager.createCameraCaptureUri()
 
+    fun readPickedSystemContact(uri: Uri, onResult: (PickedSystemContact?) -> Unit) {
+        viewModelScope.launch {
+            onResult(app.weChatDirectIntentHelper.readContactFromPickerUri(uri))
+        }
+    }
+
     fun refreshInstalledApps() {
         viewModelScope.launch {
             _installedApps.value = app.installedAppScanner.loadLaunchableApps()
@@ -215,24 +225,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             CallActionType.WECHAT_VIDEO,
             CallActionType.WECHAT_VOICE -> {
-                // Fast zero-click path: official Android ContactsContract WeChat VoIP intent
-                if (app.weChatDirectIntentHelper.tryLaunchDirectCall(contact, action)) {
-                    if (tts.masterEnabled && tts.speakOnTap) {
-                        app.ttsManager.speakImmediate("正在为您给${contact.displayName}拨打${action.label}，请稍候。", tts.speechRate)
+                viewModelScope.launch {
+                    // Fast zero-click path: official Android ContactsContract WeChat VoIP intent (off Main thread)
+                    if (app.weChatDirectIntentHelper.tryLaunchDirectCall(contact, action)) {
+                        if (tts.masterEnabled && tts.speakOnTap) {
+                            app.ttsManager.speakImmediate("正在为您给${contact.displayName}拨打${action.label}，请稍候。", tts.speechRate)
+                        }
+                        return@launch
                     }
-                    return
-                }
-                val service = QingxiangAccessibilityService.instance
-                if (service == null) {
-                    val err = "尚未开启无障碍服务，请让家人到后台开启后再拨打微信通话"
-                    emitMessage(err)
-                    if (tts.masterEnabled && tts.speakOnTap) app.ttsManager.speakImmediate(err, tts.speechRate)
-                    return
-                }
-                val ruleConfig = WeChatRuleConfig.fromJsonOrDefault(current.guard.customWeChatRuleJson)
-                if (service.startWeChatCall(contact, action, ruleConfig)) {
-                    if (tts.masterEnabled && tts.speakOnTap) {
-                        app.ttsManager.speakImmediate("正在为您给${contact.displayName}拨打${action.label}，请稍候。", tts.speechRate)
+                    val service = QingxiangAccessibilityService.instance
+                    if (service == null) {
+                        val err = "尚未开启无障碍服务，请让家人到后台开启后再拨打微信通话"
+                        emitMessage(err)
+                        if (tts.masterEnabled && tts.speakOnTap) app.ttsManager.speakImmediate(err, tts.speechRate)
+                        return@launch
+                    }
+                    val ruleConfig = WeChatRuleConfig.fromJsonOrDefault(current.guard.customWeChatRuleJson)
+                    if (service.startWeChatCall(contact, action, ruleConfig)) {
+                        if (tts.masterEnabled && tts.speakOnTap) {
+                            app.ttsManager.speakImmediate("正在为您给${contact.displayName}拨打${action.label}，请稍候。", tts.speechRate)
+                        }
                     }
                 }
             }
@@ -318,9 +330,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun nextContactSortOrder(): Int = (contacts.value.maxOfOrNull { it.sortOrder } ?: -1) + 1
+
     fun quickAddContact(displayName: String, wechatId: String, wechatName: String, phone: String) {
         viewModelScope.launch {
-            val nextOrder = contacts.value.size
+            val nextOrder = nextContactSortOrder()
             db.familyContactDao().insert(
                 FamilyContactEntity(
                     displayName = displayName,
@@ -354,16 +368,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 app.avatarStorageManager.deleteAvatarIfOwned(oldAvatar)
             }
 
+            val wasPending = contact.isPendingApproval
             val updated = contact.copy(
                 avatarPath = finalAvatarPath,
-                sortOrder = if (contact.id == 0L) contacts.value.size else contact.sortOrder
+                isPendingApproval = false,
+                sortOrder = if (contact.id == 0L || wasPending) nextContactSortOrder() else contact.sortOrder
             )
             if (updated.id == 0L) {
                 db.familyContactDao().insert(updated)
             } else {
                 db.familyContactDao().update(updated)
             }
-            emitMessage("已保存亲友：${updated.displayName}")
+            emitMessage(if (wasPending) "已确认并显示亲友：${updated.displayName}" else "已保存亲友：${updated.displayName}")
+        }
+    }
+
+    fun approvePendingContact(contact: FamilyContactEntity) {
+        viewModelScope.launch {
+            db.familyContactDao().update(
+                contact.copy(
+                    isPendingApproval = false,
+                    sortOrder = nextContactSortOrder()
+                )
+            )
+            emitMessage("已确认并显示到老人桌面：${contact.displayName}")
         }
     }
 
@@ -371,7 +399,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             db.familyContactDao().delete(contact)
             app.avatarStorageManager.deleteAvatarIfOwned(contact.avatarPath)
-            emitMessage("已删除亲友：${contact.displayName}")
+            if (contact.wechatShortcutId.isNotBlank()) {
+                val remaining = db.familyContactDao().getAllShortcutIds()
+                app.weChatDirectIntentHelper.syncPinnedWeChatShortcuts(remaining)
+            }
+            emitMessage(if (contact.isPendingApproval) "已忽略待确认亲友：${contact.displayName}" else "已删除亲友：${contact.displayName}")
         }
     }
 
@@ -505,6 +537,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleKeepMobileDataOff(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepo.updateGuardSettings { it.copy(keepMobileDataOff = enabled) }
+            val currentGuard = settingsRepo.getCurrent().guard
             val isDpc = app.guardCoordinator.dpcController.isDeviceOwner()
             val isRoot = app.guardCoordinator.status.value.isRootAvailable ||
                 app.guardCoordinator.rootController.isRootAvailable()
@@ -524,20 +557,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     results.add("未检测到 Root/DPC，请在系统设置中手动关闭移动数据")
                 }
             } else {
-                if (isDpc) {
+                val lunarisAntiLostActive =
+                    LunarisSystemBackup.fromJsonOrNull(currentGuard.lunarisBackupJson)?.dpcAntiLostApplied == true
+                if (isDpc && !lunarisAntiLostActive) {
                     app.guardCoordinator.dpcController.setMobileNetworkConfigLocked(false)
-                        .onSuccess { results.add("已解锁移动网络设置") }
-                }
-                if (isRoot) {
-                    app.guardCoordinator.rootController.setMobileDataEnabled(true)
-                        .onSuccess { results.add("已恢复允许移动数据") }
-                        .onFailure { results.add(it.message ?: "恢复移动数据失败") }
-                }
-                if (results.isEmpty()) {
-                    results.add("已关闭移动数据强制拦截")
+                        .onSuccess { results.add("已解锁移动网络开关（需用流量时可在系统设置手动开启）") }
+                } else if (isDpc && lunarisAntiLostActive) {
+                    results.add("已关闭自动断流（注：LunarisAOSP 防失联锁仍在锁定移动网络设置）")
+                } else {
+                    results.add("已解除移动数据强制关闭限制（如需使用请在系统设置手动开启）")
                 }
             }
-            app.guardCoordinator.refreshStatus(probeRoot = false)
+            app.guardCoordinator.refreshStatus(probeRoot = isRoot)
             emitMessage(results.joinToString("；"))
         }
     }
@@ -855,6 +886,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     app.avatarStorageManager.deleteAllOwnedAvatars()
+                    app.weChatDirectIntentHelper.syncPinnedWeChatShortcuts(emptyList())
                     emitMessage("已成功导入 ${payload.contacts.size} 位亲友和 ${payload.whitelistApps.size} 个白名单应用")
                 }
                 .onFailure { ex ->

@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import com.qingxiang.launcher.core.accessibility.QingxiangAccessibilityService
 import com.qingxiang.launcher.core.call.WeChatCallNotificationListener
@@ -199,7 +200,7 @@ class GuardCoordinator(
             }
         }
 
-        val shouldProbeRoot = guard.rootPreviouslyGranted
+        val shouldProbeRoot = guard.rootPreviouslyGranted && !_status.value.rootProbed
         val isRoot = if (shouldProbeRoot) rootController.isRootAvailable() else _status.value.isRootAvailable
         if (isRoot && current.isSetupCompleted && guard.rootAutoHealEnabled && !isInActiveMaintenance) {
             autoHealWithRootLocked(
@@ -208,21 +209,41 @@ class GuardCoordinator(
                 reapplyFrozenPackages = guard.rootFrozenPackages
             )
         }
-        if (guard.keepMobileDataOff) {
+        if (guard.keepMobileDataOff && !isInActiveMaintenance) {
             if (dpcController.isDeviceOwner()) {
                 dpcController.setMobileNetworkConfigLocked(true)
             }
-            if (isRoot) {
+            if (isRoot && isMobileDataSettingEnabled()) {
                 rootController.setMobileDataEnabled(false)
             }
         }
-        refreshStatus(probeRoot = shouldProbeRoot)
+        // Update snapshot using already-probed Root state without triggering a second `su` probe
+        if (shouldProbeRoot) {
+            _status.value = _status.value.copy(isRootAvailable = isRoot, rootProbed = true)
+        }
+        refreshStatus(probeRoot = false)
     }
 
+    /** Checks primary & dual-SIM mobile_data global keys + TelephonyManager.isDataEnabled (if permitted). */
     fun isMobileDataSettingEnabled(): Boolean {
-        return runCatching {
-            Settings.Global.getInt(context.contentResolver, "mobile_data", 0) != 0
+        val globalOn = runCatching {
+            val cr = context.contentResolver
+            Settings.Global.getInt(cr, "mobile_data", 0) != 0 ||
+                Settings.Global.getInt(cr, "mobile_data0", 0) != 0 ||
+                Settings.Global.getInt(cr, "mobile_data1", 0) != 0 ||
+                Settings.Global.getInt(cr, "mobile_data_always_on", 0) != 0
         }.getOrDefault(false)
+        if (globalOn) return true
+
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return runCatching {
+                val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+                tm?.isDataEnabled == true
+            }.getOrDefault(false)
+        }
+        return false
     }
 
     /**

@@ -67,6 +67,7 @@ data class UiScreenSnapshot(
 enum class WeChatCallStage {
     IDLE,
     WAITING_FOR_WECHAT,
+    WAITING_FOR_SHORTCUT_CHAT,
     LOCATING_CONTACT,
     ENTERING_SEARCH_QUERY,
     SELECTING_SEARCH_RESULT,
@@ -82,6 +83,7 @@ data class WeChatCallRequest(
     val wechatId: String = "",
     val primaryWeChatName: String = "",
     val backupWeChatName: String = "",
+    val launchedDirectlyToChat: Boolean = false,
     val callType: CallActionType,
     val startedAtMs: Long
 ) {
@@ -109,11 +111,12 @@ sealed interface WeChatAutomationCommand {
 /**
  * Pure semantic state machine for initiating WeChat video/voice calls without hard-coded pixel coordinates.
  * Supports:
+ * - Official pinned WeChat shortcut direct chat entry (with settle window to prevent stale-chat misdials)
  * - Unique WeChat ID (微信号) search — immune to nickname/remark changes
  * - Current chat fast path & recent chats list fast path
  * - Stuck sub-page / wrong chat room back-navigation recovery
  * - Search fallback chain: WeChat ID -> Primary WeChat name -> Backup WeChat name
- * - Deterministic timeout circuit breaker
+ * - Retry on swallowed "视频通话" click + deterministic timeout circuit breaker
  */
 class WeChatCallStateMachine(
     private val config: WeChatRuleConfig = WeChatRuleConfig()
@@ -128,6 +131,8 @@ class WeChatCallStateMachine(
     private var currentQueryIndex: Int = 0
     private var openedViaVerifiedSearchResult: Boolean = false
     private var lastSearchTypedAtMs: Long = 0L
+    private var lastVideoEntryClickedAtMs: Long = 0L
+    private var videoEntryRetryCount: Int = 0
     private var backRecoveryCount: Int = 0
     private var lastBackAtMs: Long = 0L
 
@@ -137,9 +142,15 @@ class WeChatCallStateMachine(
         currentQueryIndex = 0
         openedViaVerifiedSearchResult = false
         lastSearchTypedAtMs = 0L
+        lastVideoEntryClickedAtMs = 0L
+        videoEntryRetryCount = 0
         backRecoveryCount = 0
         lastBackAtMs = 0L
-        stage = WeChatCallStage.WAITING_FOR_WECHAT
+        stage = if (request.launchedDirectlyToChat) {
+            WeChatCallStage.WAITING_FOR_SHORTCUT_CHAT
+        } else {
+            WeChatCallStage.WAITING_FOR_WECHAT
+        }
     }
 
     fun reset() {
@@ -148,6 +159,8 @@ class WeChatCallStateMachine(
         currentQueryIndex = 0
         openedViaVerifiedSearchResult = false
         lastSearchTypedAtMs = 0L
+        lastVideoEntryClickedAtMs = 0L
+        videoEntryRetryCount = 0
         backRecoveryCount = 0
         lastBackAtMs = 0L
         stage = WeChatCallStage.IDLE
@@ -172,8 +185,28 @@ class WeChatCallStateMachine(
             return WeChatAutomationCommand.Wait
         }
 
+        // Dedicated settle stage when launched via WeChat pinned shortcut:
+        // Never act on a stale pre-existing chat room during the initial trampoline window,
+        // and never derail into Search while LauncherUI is briefly flashing before ChattingUI opens.
+        if (stage == WeChatCallStage.WAITING_FOR_SHORTCUT_CHAT) {
+            val elapsedMs = nowMs - req.startedAtMs
+            val inChat = hasChatComposer(screen)
+            val titleMatchesKnown = matchesKnownNameOnScreen(screen, req)
+            if (inChat && (titleMatchesKnown || elapsedMs >= SHORTCUT_SETTLE_MS)) {
+                openedViaVerifiedSearchResult = true
+                stage = WeChatCallStage.OPENING_PLUS_MENU
+                // Fall through immediately to step 2 to click "+"
+            } else if (elapsedMs < SHORTCUT_FALLBACK_TIMEOUT_MS) {
+                return WeChatAutomationCommand.Wait
+            } else if (searchQueries.isNotEmpty()) {
+                stage = WeChatCallStage.WAITING_FOR_WECHAT
+            } else {
+                return WeChatAutomationCommand.Wait
+            }
+        }
+
         val currentCandidate = searchQueries.getOrNull(currentQueryIndex)
-        if (currentCandidate == null) {
+        if (currentCandidate == null && !openedViaVerifiedSearchResult) {
             stage = WeChatCallStage.FAILED
             return WeChatAutomationCommand.Failed("未设置该亲友的微信号或微信名称")
         }
@@ -197,17 +230,26 @@ class WeChatCallStateMachine(
         }
 
         // 2. Inside target contact's chat room
-        // When entered via verified WeChat ID / name search result, trust the opened chat even if nickname changed!
         val inTargetChat = isInsideChatWithTarget(screen, req)
         if (inTargetChat) {
-            // Do NOT fall through and collapse "+" panel while waiting for confirm dialog to render
+            val videoMenuNode = screen.nodes.firstOrNull { it.matchesAnyToken(config.videoCallMenuTokens) }
             if (stage == WeChatCallStage.CLICKING_VIDEO_ENTRY) {
+                // Wait for confirm dialog; retry click if swallowed by panel animation after 1.8s
+                if (videoMenuNode != null &&
+                    videoEntryRetryCount < MAX_VIDEO_ENTRY_RETRIES &&
+                    (nowMs - lastVideoEntryClickedAtMs) >= VIDEO_ENTRY_RETRY_MS
+                ) {
+                    videoEntryRetryCount++
+                    lastVideoEntryClickedAtMs = nowMs
+                    return WeChatAutomationCommand.ClickNode(videoMenuNode.id, "重试点击视频通话入口")
+                }
                 return WeChatAutomationCommand.Wait
             }
 
-            val videoMenuNode = screen.nodes.firstOrNull { it.matchesAnyToken(config.videoCallMenuTokens) }
             if (videoMenuNode != null) {
                 stage = WeChatCallStage.CLICKING_VIDEO_ENTRY
+                lastVideoEntryClickedAtMs = nowMs
+                videoEntryRetryCount = 0
                 return WeChatAutomationCommand.ClickNode(videoMenuNode.id, "点击视频通话入口")
             }
 
@@ -221,12 +263,22 @@ class WeChatCallStateMachine(
 
         // 2b. If clicking a search result landed on Contact Profile card ("音视频通话" / "发消息")
         if (openedViaVerifiedSearchResult && !hasChatComposer(screen)) {
+            val profileCallNode = screen.nodes.firstOrNull { !it.editable && it.matchesAnyToken(config.profileCallTokens) }
             if (stage == WeChatCallStage.CLICKING_VIDEO_ENTRY) {
+                if (profileCallNode != null &&
+                    videoEntryRetryCount < MAX_VIDEO_ENTRY_RETRIES &&
+                    (nowMs - lastVideoEntryClickedAtMs) >= VIDEO_ENTRY_RETRY_MS
+                ) {
+                    videoEntryRetryCount++
+                    lastVideoEntryClickedAtMs = nowMs
+                    return WeChatAutomationCommand.ClickNode(profileCallNode.id, "重试点击音视频通话")
+                }
                 return WeChatAutomationCommand.Wait
             }
-            val profileCallNode = screen.nodes.firstOrNull { !it.editable && it.matchesAnyToken(config.profileCallTokens) }
             if (profileCallNode != null) {
                 stage = WeChatCallStage.CLICKING_VIDEO_ENTRY
+                lastVideoEntryClickedAtMs = nowMs
+                videoEntryRetryCount = 0
                 return WeChatAutomationCommand.ClickNode(profileCallNode.id, "点击资料页音视频通话")
             }
             val sendMsgNode = screen.nodes.firstOrNull { !it.editable && it.matchesAnyToken(config.profileSendMessageTokens) }
@@ -240,7 +292,7 @@ class WeChatCallStateMachine(
         val searchInput = screen.nodes.firstOrNull { node ->
             node.editable || config.searchInputClassNames.any { it == node.className }
         }
-        if (searchInput != null && (stage == WeChatCallStage.ENTERING_SEARCH_QUERY ||
+        if (searchInput != null && currentCandidate != null && (stage == WeChatCallStage.ENTERING_SEARCH_QUERY ||
                 stage == WeChatCallStage.SELECTING_SEARCH_RESULT)
         ) {
             val resultNode = findSearchResultNode(screen, searchInput.id, currentCandidate)
@@ -331,7 +383,6 @@ class WeChatCallStateMachine(
                 list.add(SearchQueryCandidate(trimmed, isWeChatId))
             }
         }
-        // Prioritize immutable WeChat ID first during search, then remark/nickname, then backup name
         addIfNew(req.wechatId, isWeChatId = true)
         addIfNew(req.primaryWeChatName, isWeChatId = false)
         addIfNew(req.backupWeChatName, isWeChatId = false)
@@ -340,6 +391,12 @@ class WeChatCallStateMachine(
 
     private fun knownDisplayNames(req: WeChatCallRequest): List<String> {
         return listOf(req.primaryWeChatName.trim(), req.backupWeChatName.trim()).filter { it.isNotEmpty() }
+    }
+
+    private fun matchesKnownNameOnScreen(screen: UiScreenSnapshot, req: WeChatCallRequest): Boolean {
+        val names = knownDisplayNames(req)
+        if (names.isEmpty()) return false
+        return screen.nodes.any { node -> !node.editable && names.any { name -> node.matchesName(name) } }
     }
 
     private fun findSearchResultNode(
@@ -373,8 +430,13 @@ class WeChatCallStateMachine(
     private fun isInsideChatWithTarget(screen: UiScreenSnapshot, req: WeChatCallRequest): Boolean {
         if (!hasChatComposer(screen)) return false
         if (openedViaVerifiedSearchResult) return true
-        val names = knownDisplayNames(req)
-        if (names.isEmpty()) return false
-        return screen.nodes.any { node -> !node.editable && names.any { name -> node.matchesName(name) } }
+        return matchesKnownNameOnScreen(screen, req)
+    }
+
+    companion object {
+        internal const val SHORTCUT_SETTLE_MS = 700L
+        internal const val SHORTCUT_FALLBACK_TIMEOUT_MS = 3_500L
+        internal const val VIDEO_ENTRY_RETRY_MS = 1_800L
+        internal const val MAX_VIDEO_ENTRY_RETRIES = 2
     }
 }

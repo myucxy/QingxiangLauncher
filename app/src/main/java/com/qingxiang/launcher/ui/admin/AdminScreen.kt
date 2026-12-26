@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
@@ -115,6 +116,7 @@ import com.qingxiang.launcher.core.rom.RomHelper
 import com.qingxiang.launcher.core.tts.TtsEngineStatus
 import com.qingxiang.launcher.core.update.ManualUpdateUiState
 import com.qingxiang.launcher.core.update.RemoteReleaseInfo
+import com.qingxiang.launcher.core.wechat.PickedSystemContact
 import com.qingxiang.launcher.core.wechat.WeChatRuleConfig
 import com.qingxiang.launcher.data.db.BlockLogEntity
 import com.qingxiang.launcher.data.db.CallActionType
@@ -149,6 +151,7 @@ private val CompactButtonPadding = PaddingValues(horizontal = 12.dp, vertical = 
 fun AdminScreen(
     settings: LauncherSettings,
     contacts: List<FamilyContactEntity>,
+    pendingContacts: List<FamilyContactEntity>,
     pinnedApps: List<WhitelistAppEntity>,
     installedApps: List<InstalledAppInfo>,
     blockLogs: List<BlockLogEntity>,
@@ -158,10 +161,12 @@ fun AdminScreen(
     manualUpdateState: ManualUpdateUiState,
     installedCertFingerprint: String,
     onCreateCameraUri: () -> Pair<Uri, File>,
+    onReadPickedContact: (Uri, (PickedSystemContact?) -> Unit) -> Unit,
     onBackToHome: () -> Unit,
     onRefreshInstalledApps: () -> Unit,
     onRefreshGuardStatus: (probeRoot: Boolean) -> Unit,
     onSaveContact: (FamilyContactEntity, Uri?) -> Unit,
+    onApprovePendingContact: (FamilyContactEntity) -> Unit,
     onDeleteContact: (FamilyContactEntity) -> Unit,
     onMoveContact: (Int, Int) -> Unit,
     onTogglePinApp: (InstalledAppInfo, Boolean) -> Unit,
@@ -214,7 +219,14 @@ fun AdminScreen(
             onRefreshInstalledApps()
         }
 
-        val tabs = remember { listOf("亲友", "白名单", "显示语音", "防护升级") }
+        val tabs = remember(pendingContacts.size) {
+            listOf(
+                if (pendingContacts.isNotEmpty()) "亲友(${pendingContacts.size})" else "亲友",
+                "白名单",
+                "显示语音",
+                "防护升级"
+            )
+        }
 
         Scaffold(
             modifier = Modifier.statusBarsPadding(),
@@ -286,7 +298,9 @@ fun AdminScreen(
                 when (selectedTab) {
                     0 -> ContactsAdminTab(
                         contacts = contacts,
+                        pendingContacts = pendingContacts,
                         onEdit = { editingContact = it },
+                        onApprovePending = onApprovePendingContact,
                         onRequestDelete = { deletingContact = it },
                         onMove = onMoveContact
                     )
@@ -349,6 +363,8 @@ fun AdminScreen(
             ContactEditorDialog(
                 initial = editingContact,
                 onCreateCameraUri = onCreateCameraUri,
+                onReadPickedContact = onReadPickedContact,
+                onShowMessage = onShowMessage,
                 onDismiss = {
                     isAddingContact = false
                     editingContact = null
@@ -362,11 +378,17 @@ fun AdminScreen(
         }
 
         deletingContact?.let { target ->
+            val isPending = target.isPendingApproval
             AlertDialog(
                 onDismissRequest = { deletingContact = null },
                 shape = RoundedCornerShape(18.dp),
-                title = { Text("确认删除亲友卡片？") },
-                text = { Text("将从老人桌面移除【${target.displayName}】卡片及其本地头像。") },
+                title = { Text(if (isPending) "确认忽略待添加亲友？" else "确认删除亲友卡片？") },
+                text = {
+                    Text(
+                        if (isPending) "将移除待确认列表中的【${target.displayName}】并清理其临时头像。"
+                        else "将从老人桌面移除【${target.displayName}】卡片及其本地头像。"
+                    )
+                },
                 confirmButton = {
                     Button(
                         colors = ButtonDefaults.buttonColors(containerColor = AlertRed),
@@ -374,7 +396,7 @@ fun AdminScreen(
                             onDeleteContact(target)
                             deletingContact = null
                         }
-                    ) { Text("确认删除") }
+                    ) { Text(if (isPending) "确认忽略" else "确认删除") }
                 },
                 dismissButton = {
                     OutlinedButton(onClick = { deletingContact = null }) { Text("取消") }
@@ -461,11 +483,13 @@ private fun CollapsibleRowHeader(
 @Composable
 private fun ContactsAdminTab(
     contacts: List<FamilyContactEntity>,
+    pendingContacts: List<FamilyContactEntity>,
     onEdit: (FamilyContactEntity) -> Unit,
+    onApprovePending: (FamilyContactEntity) -> Unit,
     onRequestDelete: (FamilyContactEntity) -> Unit,
     onMove: (Int, Int) -> Unit
 ) {
-    if (contacts.isEmpty()) {
+    if (contacts.isEmpty() && pendingContacts.isEmpty()) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -473,7 +497,7 @@ private fun ContactsAdminTab(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "点击右下角 + 添加亲友，支持相册/拍照上传头像并自定义桌面显示名称（无亲友时老人桌面自动隐藏亲友栏）。",
+                text = "支持 3 种快捷添加方式：\n1. 点击右下角 + 手动添加或「从通讯录导入」；\n2. 在微信亲友资料页右上角点「添加到桌面」，自动带头像进入此处待确认；\n3. 在系统通讯录「分享联系人」给清享桌面。\n（无亲友时老人主屏自动隐藏亲友栏）",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -485,6 +509,116 @@ private fun ContactsAdminTab(
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        if (pendingContacts.isNotEmpty()) {
+            item(key = "pending_contacts_header") {
+                AdminSectionCard(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    borderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "待确认添加的亲友（${pendingContacts.size}）",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        StatusPill(
+                            text = "未在桌面显示",
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            contentColor = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    Text(
+                        text = "以下为微信「添加到桌面」或分享名片收到的快捷添加请求；可先修改称呼、更换照片或设定视频/电话动作，确认后才显示在老人桌面：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    pendingContacts.forEach { pending ->
+                        Card(
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    ContactAvatarView(
+                                        displayName = pending.displayName,
+                                        avatarPath = pending.avatarPath,
+                                        bgColor = Color(pending.avatarBgColor),
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                text = pending.displayName,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            StatusPill(
+                                                text = if (pending.wechatShortcutId.isNotBlank()) "微信直达" else "名片分享",
+                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                        }
+                                        Text(
+                                            text = if (pending.phoneNumber.isNotBlank()) {
+                                                "电话：${pending.phoneNumber} · 默认：${pending.defaultAction.label}"
+                                            } else {
+                                                "已绑定微信直达通道 · 默认：${pending.defaultAction.label}"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Button(
+                                        contentPadding = CompactButtonPadding,
+                                        onClick = { onEdit(pending) },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("修改并确认", maxLines = 1) }
+                                    OutlinedButton(
+                                        contentPadding = CompactButtonPadding,
+                                        onClick = { onApprovePending(pending) }
+                                    ) { Text("直接确认", maxLines = 1) }
+                                    TextButton(
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        onClick = { onRequestDelete(pending) }
+                                    ) { Text("忽略", color = AlertRed, maxLines = 1) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (contacts.isNotEmpty()) {
+            item(key = "approved_contacts_label") {
+                Text(
+                    text = "已显示在老人桌面的亲友（${contacts.size}，点击卡片可修改照片、称呼与拨打方式）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                )
+            }
+        }
+
         itemsIndexed(contacts, key = { _, item -> item.id }) { index, contact ->
             Card(
                 onClick = { onEdit(contact) },
@@ -508,13 +642,23 @@ private fun ContactsAdminTab(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = contact.displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = contact.displayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (contact.wechatShortcutId.isNotBlank()) {
+                                StatusPill(
+                                    text = "微信直达",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
                         val wechatSummary = when {
+                            contact.wechatShortcutId.isNotBlank() -> "微信快捷直达"
                             contact.wechatId.isNotBlank() -> "微信号：${contact.wechatId}"
                             contact.wechatSearchName.isNotBlank() -> "微信名：${contact.wechatSearchName}"
                             else -> "微信：未填"
@@ -571,9 +715,13 @@ private fun ContactsAdminTab(
 private fun ContactEditorDialog(
     initial: FamilyContactEntity?,
     onCreateCameraUri: () -> Pair<Uri, File>,
+    onReadPickedContact: (Uri, (PickedSystemContact?) -> Unit) -> Unit,
+    onShowMessage: (String) -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (FamilyContactEntity, Uri?) -> Unit
 ) {
+    val context = LocalContext.current
+    val isApprovingPending = initial?.isPendingApproval == true
     var displayName by remember { mutableStateOf(initial?.displayName ?: "") }
     var wechatId by remember { mutableStateOf(initial?.wechatId ?: "") }
     var wechatName by remember { mutableStateOf(initial?.wechatSearchName ?: "") }
@@ -603,15 +751,60 @@ private fun ContactEditorDialog(
         }
     }
 
+    val contactPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickContact()
+    ) { uri ->
+        if (uri != null) {
+            onReadPickedContact(uri) { imported ->
+                if (imported != null) {
+                    val overwriteAll = initial == null
+                    if (overwriteAll || displayName.isBlank()) displayName = imported.displayName
+                    if ((overwriteAll || phoneNumber.isBlank()) && imported.phoneNumber.isNotBlank()) {
+                        phoneNumber = imported.phoneNumber
+                    }
+                    if (overwriteAll || wechatName.isBlank()) wechatName = imported.displayName
+                    if (imported.photoUri != null && (overwriteAll || (existingAvatarPath == null && pickedAvatarUri == null))) {
+                        pickedAvatarUri = imported.photoUri
+                    }
+                    onShowMessage("已从通讯录导入：${imported.displayName}")
+                } else {
+                    onShowMessage("未能读取所选联系人（请确认已授予通讯录权限）")
+                }
+            }
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(18.dp),
-        title = { Text(if (initial == null) "添加亲友卡片" else "修改亲友信息") },
+        title = {
+            Text(
+                when {
+                    isApprovingPending -> "确认并编辑亲友卡片"
+                    initial == null -> "添加亲友卡片"
+                    else -> "修改亲友信息"
+                }
+            )
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (initial?.wechatShortcutId?.isNotBlank() == true) {
+                    Surface(
+                        shape = AdminRowShape,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "已绑定微信官方直达通道（可任意修改上方照片与下方桌面称呼，不影响点击直拨微信视频）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -650,6 +843,24 @@ private fun ContactEditorDialog(
                                 Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("拍照")
+                            }
+                            OutlinedButton(
+                                contentPadding = CompactButtonPadding,
+                                onClick = {
+                                    val hasContactsPerm = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.READ_CONTACTS
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (!hasContactsPerm) {
+                                        onShowMessage("请先在「防护升级」→ 权限体检中授予通讯录权限后再导入")
+                                    } else {
+                                        contactPicker.launch(null)
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Default.Contacts, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("通讯录导入")
                             }
                         }
                         if (existingAvatarPath != null || pickedAvatarUri != null) {
@@ -782,7 +993,7 @@ private fun ContactEditorDialog(
                     )
                     onConfirm(entity, pickedAvatarUri)
                 }
-            ) { Text("保存") }
+            ) { Text(if (isApprovingPending) "确认并显示到桌面" else "保存") }
         },
         dismissButton = {
             OutlinedButton(onClick = onDismiss) { Text("取消") }
@@ -2219,7 +2430,11 @@ private fun MobileDataGuardCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("防跑流量保护（移动数据管控）", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = "防跑流量保护（移动数据管控）",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
             StatusPill(
                 text = if (keepMobileDataOff) "已锁定关闭" else "未限制",
                 containerColor = if (keepMobileDataOff) {

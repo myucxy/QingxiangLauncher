@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 
 class QingxiangApp : Application() {
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     lateinit var database: QingxiangDatabase
         private set

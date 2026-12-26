@@ -334,4 +334,70 @@ class WeChatCallStateMachineTest {
         assertEquals(41, (sm.onScreenUpdated(confirmDialog, 2_400L) as WeChatAutomationCommand.ClickNode).nodeId)
         assertEquals(WeChatCallStage.COMPLETED, sm.stage)
     }
+
+    @Test
+    fun `completes video call via pinned WeChat shortcut with settle guard and retries swallowed video tap`() {
+        val sm = WeChatCallStateMachine()
+        sm.start(
+            WeChatCallRequest(
+                displayName = "大儿子",
+                launchedDirectlyToChat = true,
+                callType = CallActionType.WECHAT_VIDEO,
+                startedAtMs = 1_000L
+            )
+        )
+
+        // During first 700ms settle window, stale previous chat room MUST Wait (never misdial wrong person!)
+        val staleOldChat = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(
+                UiNodeSnapshot(id = 1, text = "陌生群聊"),
+                UiNodeSnapshot(id = 2, contentDescription = "更多功能按钮，已折叠", clickable = true)
+            )
+        )
+        assertEquals(WeChatAutomationCommand.Wait, sm.onScreenUpdated(staleOldChat, 1_300L))
+
+        // Transient LauncherUI splash during shortcut trampoline MUST Wait (must NOT click Search!)
+        val transientLauncher = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(UiNodeSnapshot(id = 3, contentDescription = "搜索", clickable = true))
+        )
+        assertEquals(WeChatAutomationCommand.Wait, sm.onScreenUpdated(transientLauncher, 1_600L))
+
+        // After settle window (>= 700ms), target shortcut chat room appears -> clicks "+"
+        val chatRoom = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(
+                UiNodeSnapshot(id = 10, text = "阳光大男孩（已改昵称）"),
+                UiNodeSnapshot(id = 11, contentDescription = "更多功能按钮，已折叠", clickable = true)
+            )
+        )
+        assertEquals(11, (sm.onScreenUpdated(chatRoom, 1_900L) as WeChatAutomationCommand.ClickNode).nodeId)
+
+        val panel = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(
+                UiNodeSnapshot(id = 10, text = "阳光大男孩（已改昵称）"),
+                UiNodeSnapshot(id = 11, contentDescription = "更多功能按钮", clickable = true),
+                UiNodeSnapshot(id = 12, text = "视频通话", clickable = true)
+            )
+        )
+        assertEquals(12, (sm.onScreenUpdated(panel, 2_200L) as WeChatAutomationCommand.ClickNode).nodeId)
+
+        // Within 1.8s after clicking 视频通话 -> waits cleanly without collapsing panel
+        assertEquals(WeChatAutomationCommand.Wait, sm.onScreenUpdated(panel, 3_000L))
+
+        // If first tap was swallowed (> 1.8s later, still on panel) -> retries clicking 视频通话
+        assertEquals(12, (sm.onScreenUpdated(panel, 4_200L) as WeChatAutomationCommand.ClickNode).nodeId)
+
+        val dialog = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(
+                UiNodeSnapshot(id = 20, text = "视频通话", clickable = true),
+                UiNodeSnapshot(id = 21, text = "语音通话", clickable = true)
+            )
+        )
+        assertEquals(20, (sm.onScreenUpdated(dialog, 4_600L) as WeChatAutomationCommand.ClickNode).nodeId)
+        assertEquals(WeChatCallStage.COMPLETED, sm.stage)
+    }
 }

@@ -62,6 +62,10 @@ class QingxiangAccessibilityService : AccessibilityService() {
     @Volatile
     private var activeRuleConfig: WeChatRuleConfig = WeChatRuleConfig()
     @Volatile
+    private var cachedWeChatRuleJson: String = ""
+    @Volatile
+    private var cachedWeChatRuleConfig: WeChatRuleConfig = WeChatRuleConfig()
+    @Volatile
     private var callWatchdogJob: Job? = null
     @Volatile
     private var lastTraverseTimeMs: Long = 0L
@@ -96,8 +100,20 @@ class QingxiangAccessibilityService : AccessibilityService() {
         evaluateCurrentRootWindow(pkg, evt.className?.toString().orEmpty(), now)
     }
 
-    private fun evaluateCurrentRootWindow(pkg: String, className: String, now: Long) {
-        val root = findBestRootForPackage(pkg) ?: return
+    private fun evaluateCurrentRootWindow(
+        pkg: String,
+        className: String,
+        now: Long,
+        preFetchedRoot: AccessibilityNodeInfo? = null
+    ) {
+        val root = preFetchedRoot ?: findBestRootForPackage(pkg)
+        if (root == null) {
+            if (isWeChatAutomationRunning() && pkg == activeRuleConfig.wechatPackage) {
+                weChatEmptyRootCount++
+                Log.w(TAG, "WeChat window returned null root (count=$weChatEmptyRootCount)")
+            }
+            return
+        }
         val resolvedPkg = root.packageName?.toString()?.takeIf { it.isNotBlank() } ?: pkg
         val nodeRefs = HashMap<Int, AccessibilityNodeInfo>(128)
         try {
@@ -131,8 +147,9 @@ class QingxiangAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Prefers rootInActiveWindow when populated, and falls back to scanning interactive windows
-     * (crucial on WeChat 8.0.7x multi-window / Android 14+ transitions where active root may be empty).
+     * Prefers focused/active foreground application windows (so dialogs like WeChat's
+     * Video/Voice confirm sheet win over background chat windows), falling back to highest-layer
+     * populated windows when rootInActiveWindow is empty during transitions.
      */
     private fun findBestRootForPackage(targetPkg: String): AccessibilityNodeInfo? {
         val activeRoot = rootInActiveWindow
@@ -144,7 +161,7 @@ class QingxiangAccessibilityService : AccessibilityService() {
 
         val allWindows = runCatching { windows }.getOrNull().orEmpty()
         var bestCandidate: AccessibilityNodeInfo? = null
-        var bestChildCount = -1
+        var bestScore = Long.MIN_VALUE
 
         for (win in allWindows) {
             if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
@@ -152,21 +169,23 @@ class QingxiangAccessibilityService : AccessibilityService() {
             val candidatePkg = candidateRoot.packageName?.toString().orEmpty()
             val matchesPkg = targetPkg.isBlank() || candidatePkg == targetPkg
             val count = candidateRoot.childCount
-            if (matchesPkg && count > bestChildCount) {
-                bestCandidate?.let { if (it !== activeRoot) safeRecycle(it) }
-                bestCandidate = candidateRoot
-                bestChildCount = count
-            } else {
-                safeRecycle(candidateRoot)
+            if (matchesPkg && count > 0) {
+                val focusBonus = if (win.isFocused || win.isActive) 1_000_000L else 0L
+                val layerBonus = win.layer.toLong() * 10_000L
+                val score = focusBonus + layerBonus + count.coerceAtMost(9_999)
+                if (score > bestScore) {
+                    bestCandidate?.let { if (it !== activeRoot) safeRecycle(it) }
+                    bestCandidate = candidateRoot
+                    bestScore = score
+                    continue
+                }
             }
+            if (candidateRoot !== activeRoot) safeRecycle(candidateRoot)
         }
 
-        if (bestCandidate != null && bestChildCount > 0) {
+        if (bestCandidate != null) {
             if (activeRoot != null && activeRoot !== bestCandidate) safeRecycle(activeRoot)
             return bestCandidate
-        }
-        if (bestCandidate != null && bestCandidate !== activeRoot) {
-            safeRecycle(bestCandidate)
         }
         return activeRoot
     }
@@ -263,7 +282,15 @@ class QingxiangAccessibilityService : AccessibilityService() {
 
     private fun handleWeChatIncomingFallback(snapshot: UiScreenSnapshot) {
         val app = applicationContext as? QingxiangApp ?: return
-        val ruleCfg = WeChatRuleConfig.fromJsonOrDefault(app.cachedSettings.guard.customWeChatRuleJson)
+        val rawJson = app.cachedSettings.guard.customWeChatRuleJson
+        val ruleCfg = if (rawJson == cachedWeChatRuleJson) {
+            cachedWeChatRuleConfig
+        } else {
+            WeChatRuleConfig.fromJsonOrDefault(rawJson).also {
+                cachedWeChatRuleJson = rawJson
+                cachedWeChatRuleConfig = it
+            }
+        }
         val combinedText = snapshot.nodes.joinToString(" ") { "${it.text} ${it.contentDescription}" }
         val isIncomingUi = ruleCfg.incomingCallTokens.any { combinedText.contains(it, ignoreCase = true) }
 
@@ -367,45 +394,87 @@ class QingxiangAccessibilityService : AccessibilityService() {
         actionType: CallActionType,
         ruleConfig: WeChatRuleConfig
     ): Boolean {
+        val hasShortcut = contact.wechatShortcutId.isNotBlank()
         val wechatId = contact.wechatId.trim()
         val primaryName = contact.wechatSearchName.trim().ifBlank {
-            if (wechatId.isBlank()) contact.displayName.trim() else ""
+            if (!hasShortcut && wechatId.isBlank()) contact.displayName.trim() else ""
         }
         val backupName = contact.wechatBackupName.trim()
-        if (wechatId.isBlank() && primaryName.isBlank() && backupName.isBlank()) {
+        if (!hasShortcut && wechatId.isBlank() && primaryName.isBlank() && backupName.isBlank()) {
             _weChatCallState.value = WeChatCallUiState.Failed("请先在子女后台填写该亲友的微信号或微信名称")
             return false
         }
 
-        val launchIntent = packageManager.getLaunchIntentForPackage(ruleConfig.wechatPackage)
+        val fallbackLaunchIntent = packageManager.getLaunchIntentForPackage(ruleConfig.wechatPackage)
             ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        if (launchIntent == null) {
+        if (!hasShortcut && fallbackLaunchIntent == null) {
             _weChatCallState.value = WeChatCallUiState.Failed("未检测到微信，请先安装微信")
             return false
         }
 
+        // Prepare and arm stateMachine BEFORE launching WeChat so early accessibility events are never missed
         callWatchdogJob?.cancel()
         activeRuleConfig = ruleConfig
         weChatEmptyRootCount = 0
+        val app = applicationContext as? QingxiangApp
         val machine = WeChatCallStateMachine(ruleConfig)
+        val startedAt = System.currentTimeMillis()
         machine.start(
             WeChatCallRequest(
                 displayName = contact.displayName,
                 wechatId = wechatId,
                 primaryWeChatName = primaryName,
                 backupWeChatName = backupName,
+                launchedDirectlyToChat = hasShortcut,
                 callType = actionType,
-                startedAtMs = System.currentTimeMillis()
+                startedAtMs = startedAt
             )
         )
         stateMachine = machine
+
+        val shortcutLaunched = if (hasShortcut && app != null) {
+            app.weChatDirectIntentHelper.launchPinnedWeChatShortcut(contact.wechatShortcutId)
+        } else {
+            false
+        }
+
+        if (!shortcutLaunched) {
+            if (fallbackLaunchIntent == null) {
+                stateMachine.reset()
+                _weChatCallState.value = WeChatCallUiState.Failed("未检测到微信，请先安装微信")
+                return false
+            }
+            if (hasShortcut) {
+                // Re-arm cleanly in standard search mode if pinned shortcut failed to launch
+                machine.start(
+                    WeChatCallRequest(
+                        displayName = contact.displayName,
+                        wechatId = wechatId,
+                        primaryWeChatName = primaryName.ifBlank { contact.displayName.trim() },
+                        backupWeChatName = backupName,
+                        launchedDirectlyToChat = false,
+                        callType = actionType,
+                        startedAtMs = startedAt
+                    )
+                )
+            }
+            val started = runCatching {
+                startActivity(fallbackLaunchIntent)
+                true
+            }.getOrDefault(false)
+            if (!started) {
+                finishWeChatAutomationFailed("打开微信失败，请检查权限")
+                return false
+            }
+        }
+
         _weChatCallState.value = WeChatCallUiState.Dialing(
             displayName = contact.displayName,
             actionLabel = actionType.label,
-            statusText = "正在打开微信..."
+            statusText = if (shortcutLaunched) "已直达亲友聊天页，正在发起通话..." else "正在打开微信..."
         )
 
-        // Deterministic watchdog: ticks every 0.9s so backup-name search and timeout work even with 0 UI events
+        // Deterministic watchdog: ticks every 0.9s so settle window, retry, backup-name search, and timeout work even with 0 UI events
         callWatchdogJob = mainScope.launch {
             while (isActive && isWeChatAutomationRunning()) {
                 delay(900L)
@@ -422,21 +491,19 @@ class QingxiangAccessibilityService : AccessibilityService() {
                     break
                 }
                 val bestRoot = findBestRootForPackage(ruleConfig.wechatPackage)
-                val activePkg = bestRoot?.packageName?.toString().orEmpty()
-                if (bestRoot != null) safeRecycle(bestRoot)
-                if (activePkg == ruleConfig.wechatPackage) {
-                    evaluateCurrentRootWindow(activePkg, "", now)
+                if (bestRoot == null) {
+                    evaluateCurrentRootWindow(ruleConfig.wechatPackage, "", now, preFetchedRoot = null)
+                } else {
+                    val activePkg = bestRoot.packageName?.toString().orEmpty()
+                    if (activePkg == ruleConfig.wechatPackage) {
+                        evaluateCurrentRootWindow(activePkg, "", now, preFetchedRoot = bestRoot)
+                    } else {
+                        safeRecycle(bestRoot)
+                    }
                 }
             }
         }
-
-        return runCatching {
-            startActivity(launchIntent)
-            true
-        }.getOrElse {
-            finishWeChatAutomationFailed("打开微信失败，请检查权限")
-            false
-        }
+        return true
     }
 
     fun cancelActiveWeChatCall() {

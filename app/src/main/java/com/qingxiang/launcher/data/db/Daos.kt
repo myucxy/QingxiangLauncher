@@ -10,14 +10,31 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface FamilyContactDao {
-    @Query("SELECT * FROM family_contacts ORDER BY sortOrder ASC, id ASC")
+    /** Approved family contacts shown on the elder's Home Screen and used for incoming caller ID. */
+    @Query("SELECT * FROM family_contacts WHERE isPendingApproval = 0 ORDER BY sortOrder ASC, id ASC")
     fun observeAll(): Flow<List<FamilyContactEntity>>
 
-    @Query("SELECT * FROM family_contacts ORDER BY sortOrder ASC, id ASC")
+    /** Newly received contacts (e.g., from WeChat "Add to Home Screen" or vCard share) awaiting guardian review. */
+    @Query("SELECT * FROM family_contacts WHERE isPendingApproval = 1 ORDER BY createdAt DESC, id DESC")
+    fun observePending(): Flow<List<FamilyContactEntity>>
+
+    @Query("SELECT * FROM family_contacts WHERE isPendingApproval = 0 ORDER BY sortOrder ASC, id ASC")
     suspend fun getAll(): List<FamilyContactEntity>
 
     @Query("SELECT * FROM family_contacts WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): FamilyContactEntity?
+
+    @Query("SELECT * FROM family_contacts WHERE wechatShortcutId = :shortcutId AND wechatShortcutId != '' LIMIT 1")
+    suspend fun getByShortcutId(shortcutId: String): FamilyContactEntity?
+
+    @Query("SELECT COUNT(*) FROM family_contacts WHERE isPendingApproval = 1")
+    suspend fun countPending(): Int
+
+    @Query("SELECT * FROM family_contacts WHERE isPendingApproval = 1 AND displayName = :displayName AND phoneNumber = :phoneNumber LIMIT 1")
+    suspend fun findPendingDuplicate(displayName: String, phoneNumber: String): FamilyContactEntity?
+
+    @Query("SELECT wechatShortcutId FROM family_contacts WHERE wechatShortcutId != ''")
+    suspend fun getAllShortcutIds(): List<String>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(contact: FamilyContactEntity): Long

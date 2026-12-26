@@ -52,6 +52,26 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.shortcut.PinShortcutReceiverActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="添加到清享亲友（待后台确认）"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.content.pm.action.CONFIRM_PIN_SHORTCUT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/x-vcard" />
+                <data android:mimeType="text/vcard" />
+            </intent-filter>
+        </activity>
+
         <!-- Accessibility Service: WeChat auto-call + Ad/Installer Guard + WeChat incoming call fallback -->
         <service
             android:name=".core.accessibility.QingxiangAccessibilityService"

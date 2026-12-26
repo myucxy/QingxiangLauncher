@@ -3,6 +3,8 @@ package com.qingxiang.launcher.data.avatar
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
@@ -75,6 +77,43 @@ class AvatarStorageManager(private val context: Context) {
                 }
                 scaled.recycle()
                 outFile.absolutePath
+            }
+        }
+
+    /**
+     * Saves an in-memory Bitmap (e.g., imported WeChat shortcut avatar) as a square JPEG in private storage.
+     * Composites onto an opaque white background so transparent adaptive-icon corners never turn black.
+     */
+    suspend fun saveBitmapAsAvatar(source: Bitmap, targetSizePx: Int = 512): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val side = min(source.width, source.height).coerceAtLeast(1)
+                val xOffset = (source.width - side) / 2
+                val yOffset = (source.height - side) / 2
+                val outSize = min(side, targetSizePx)
+                val outFile = File(avatarDir, "avatar_${UUID.randomUUID()}.jpg")
+                var cropped: Bitmap? = null
+                var opaque: Bitmap? = null
+                try {
+                    cropped = Bitmap.createBitmap(source, xOffset, yOffset, side, side)
+                    opaque = Bitmap.createBitmap(outSize, outSize, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(opaque)
+                    canvas.drawColor(Color.WHITE)
+                    val dstRect = android.graphics.Rect(0, 0, outSize, outSize)
+                    canvas.drawBitmap(cropped, null, dstRect, null)
+
+                    FileOutputStream(outFile).use { fos ->
+                        val ok = opaque.compress(Bitmap.CompressFormat.JPEG, 90, fos)
+                        if (!ok) error("头像压缩保存失败")
+                    }
+                    outFile.absolutePath
+                } catch (ex: Throwable) {
+                    runCatching { if (outFile.exists()) outFile.delete() }
+                    throw ex
+                } finally {
+                    if (cropped != null && cropped !== source && !cropped.isRecycled) cropped.recycle()
+                    if (opaque != null && !opaque.isRecycled) opaque.recycle()
+                }
             }
         }
 

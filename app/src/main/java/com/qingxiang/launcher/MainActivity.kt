@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settingsOrNull by viewModel.settings.collectAsStateWithLifecycle()
             val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+            val pendingContacts by viewModel.pendingContacts.collectAsStateWithLifecycle()
             val pinnedApps by viewModel.pinnedApps.collectAsStateWithLifecycle()
             val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
             val appIcons by viewModel.appIcons.collectAsStateWithLifecycle()
@@ -179,6 +180,7 @@ class MainActivity : ComponentActivity() {
                                     AdminScreen(
                                         settings = settings,
                                         contacts = contacts,
+                                        pendingContacts = pendingContacts,
                                         pinnedApps = pinnedApps,
                                         installedApps = installedApps,
                                         blockLogs = blockLogs,
@@ -188,10 +190,12 @@ class MainActivity : ComponentActivity() {
                                         manualUpdateState = manualUpdateState,
                                         installedCertFingerprint = viewModel.installedCertFingerprint,
                                         onCreateCameraUri = viewModel::createCameraCaptureUri,
+                                        onReadPickedContact = viewModel::readPickedSystemContact,
                                         onBackToHome = { currentScreen = AppScreen.HOME },
                                         onRefreshInstalledApps = viewModel::refreshInstalledApps,
                                         onRefreshGuardStatus = viewModel::refreshGuardStatus,
                                         onSaveContact = viewModel::saveContact,
+                                        onApprovePendingContact = viewModel::approvePendingContact,
                                         onDeleteContact = viewModel::deleteContact,
                                         onMoveContact = viewModel::moveContact,
                                         onTogglePinApp = viewModel::togglePinApp,

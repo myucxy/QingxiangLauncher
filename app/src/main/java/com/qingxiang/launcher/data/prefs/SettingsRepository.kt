@@ -73,6 +73,9 @@ class SettingsRepository(private val context: Context) {
         val GUARD_MAINT_TEMP_UNFROZEN = stringSetPreferencesKey("guard_maint_temp_unfrozen")
         val GUARD_ROOT_DNS_ENABLED = booleanPreferencesKey("guard_root_dns_enabled")
         val GUARD_ROOT_DNS_HOST = stringPreferencesKey("guard_root_dns_host")
+        val GUARD_ROOT_PREVIOUSLY_GRANTED = booleanPreferencesKey("guard_root_previously_granted")
+        val GUARD_ROOT_AUTO_HEAL = booleanPreferencesKey("guard_root_auto_heal")
+        val GUARD_KEEP_MOBILE_DATA_OFF = booleanPreferencesKey("guard_keep_mobile_data_off")
         val GUARD_LUNARIS_BACKUP_JSON = stringPreferencesKey("guard_lunaris_backup_json")
     }
 
@@ -273,6 +276,9 @@ class SettingsRepository(private val context: Context) {
             maintenanceTempUnfrozenPackages = prefs[Keys.GUARD_MAINT_TEMP_UNFROZEN] ?: emptySet(),
             rootPrivateDnsEnabled = prefs[Keys.GUARD_ROOT_DNS_ENABLED] ?: false,
             rootPrivateDnsHost = prefs[Keys.GUARD_ROOT_DNS_HOST] ?: "dns.alidns.com",
+            rootPreviouslyGranted = prefs[Keys.GUARD_ROOT_PREVIOUSLY_GRANTED] ?: false,
+            rootAutoHealEnabled = prefs[Keys.GUARD_ROOT_AUTO_HEAL] ?: true,
+            keepMobileDataOff = prefs[Keys.GUARD_KEEP_MOBILE_DATA_OFF] ?: false,
             lunarisBackupJson = prefs[Keys.GUARD_LUNARIS_BACKUP_JSON] ?: ""
         )
     }
@@ -290,6 +296,9 @@ class SettingsRepository(private val context: Context) {
         prefs[Keys.GUARD_MAINT_TEMP_UNFROZEN] = updated.maintenanceTempUnfrozenPackages
         prefs[Keys.GUARD_ROOT_DNS_ENABLED] = updated.rootPrivateDnsEnabled
         prefs[Keys.GUARD_ROOT_DNS_HOST] = updated.rootPrivateDnsHost.trim()
+        prefs[Keys.GUARD_ROOT_PREVIOUSLY_GRANTED] = updated.rootPreviouslyGranted
+        prefs[Keys.GUARD_ROOT_AUTO_HEAL] = updated.rootAutoHealEnabled
+        prefs[Keys.GUARD_KEEP_MOBILE_DATA_OFF] = updated.keepMobileDataOff
         prefs[Keys.GUARD_LUNARIS_BACKUP_JSON] = updated.lunarisBackupJson
     }
 
