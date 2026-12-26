@@ -131,7 +131,9 @@
   .\scripts\build-local.ps1 -Mode release -Edition withTts    # 打内置 145MB 离线语音正式包（需外部语音 APK）
   .\scripts\build-local.ps1 -Mode releaseAll                  # 完整单测 + Lint + 双版本正式包
   ```
-- **云端自动打包**：仓库已内置 `.github/workflows/android-build.yml`，推送至 GitHub 即可自动运行轻量版单测、Lint 并生成 Debug APK（145 MB 离线语音二进制不入 Git 仓库，保持源码库轻洁）。
+- **云端自动打包与打 Tag 自动发双版本正式版**：
+  - `.github/workflows/android-build.yml`：推送至 `main` 时自动运行轻量版单测、Lint 并生成 Debug APK；
+  - `.github/workflows/release.yml`：推送 `v*` 标签（如 `git tag v1.2.1 && git push origin v1.2.1`）后自动从官方源拉取并 SHA-256 校验 145 MB Sherpa-ONNX 离线语音包、使用加密 Secrets 正式签名、自动校验签名指纹并一次性发布 **`standard` + `with-tts` 双正式版 APK 与 `SHA256SUMS.txt`** 到 GitHub Releases。
 
 ## 首次激活 Device Owner（可选强力模式）
 
