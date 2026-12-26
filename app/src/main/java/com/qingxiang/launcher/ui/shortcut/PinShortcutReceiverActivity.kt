@@ -3,9 +3,12 @@ package com.qingxiang.launcher.ui.shortcut
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.LauncherApps
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.DisplayMetrics
 import android.widget.Toast
 import androidx.core.graphics.drawable.toBitmap
 import com.qingxiang.launcher.QingxiangApp
@@ -87,10 +90,21 @@ class PinShortcutReceiverActivity : Activity() {
             return
         }
 
+        // Request highest possible native shortcut icon density (640dpi XXXHIGH) and preserve raw Bitmap pixels
         val iconBitmap = runCatching {
-            val drawable = launcherApps.getShortcutIconDrawable(info, resources.displayMetrics.densityDpi)
-                ?: launcherApps.getShortcutBadgedIconDrawable(info, resources.displayMetrics.densityDpi)
-            drawable?.toBitmap(512, 512)
+            val drawable = launcherApps.getShortcutIconDrawable(info, DisplayMetrics.DENSITY_XXXHIGH)
+                ?: launcherApps.getShortcutBadgedIconDrawable(info, DisplayMetrics.DENSITY_XXXHIGH)
+            when {
+                drawable is BitmapDrawable && drawable.bitmap != null && !drawable.bitmap.isRecycled -> {
+                    drawable.bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                }
+                drawable != null -> {
+                    val targetSide = maxOf(drawable.intrinsicWidth, drawable.intrinsicHeight, 768)
+                        .coerceAtMost(1024)
+                    drawable.toBitmap(targetSide, targetSide, Bitmap.Config.ARGB_8888)
+                }
+                else -> null
+            }
         }.getOrNull()
 
         // Finish transparent activity immediately after synchronous pin acceptance so WeChat isn't blocked
@@ -98,6 +112,7 @@ class PinShortcutReceiverActivity : Activity() {
 
         app.appScope.launch {
             val toastText = try {
+                val autoApprove = app.settingsRepository.getCurrent().autoApproveWeChatShortcut
                 val dao = app.database.familyContactDao()
                 val existing = dao.getByShortcutId(shortcutId)
                 // Preserve guardian's custom photo on already-approved contacts
@@ -114,33 +129,51 @@ class PinShortcutReceiverActivity : Activity() {
                     if (savedAvatarPath != null && oldAvatar != null && oldAvatar != savedAvatarPath) {
                         app.avatarStorageManager.deleteAvatarIfOwned(oldAvatar)
                     }
+                    val promoteNow = existing.isPendingApproval && autoApprove
+                    val nextOrder = if (promoteNow) {
+                        (dao.getAll().maxOfOrNull { it.sortOrder } ?: -1) + 1
+                    } else {
+                        existing.sortOrder
+                    }
                     dao.update(
                         existing.copy(
                             wechatSearchName = existing.wechatSearchName.ifBlank { label },
-                            avatarPath = finalAvatar
+                            avatarPath = finalAvatar,
+                            isPendingApproval = if (promoteNow) false else existing.isPendingApproval,
+                            sortOrder = nextOrder
                         )
                     )
-                    if (existing.isPendingApproval) {
-                        "已更新待确认微信亲友【${existing.displayName}】，请到子女管理后台确认显示"
-                    } else {
-                        "亲友【${existing.displayName}】已在老人桌面中（快捷通道已同步）"
+                    when {
+                        promoteNow -> "已直接将【${existing.displayName}】显示到老人桌面（默认微信视频）"
+                        existing.isPendingApproval -> "已更新待确认微信亲友【${existing.displayName}】，请到子女管理后台确认显示"
+                        else -> "亲友【${existing.displayName}】已在老人桌面中（快捷通道已同步）"
                     }
-                } else if (dao.countPending() >= MAX_PENDING_CONTACTS) {
+                } else if (!autoApprove && dao.countPending() >= MAX_PENDING_CONTACTS) {
                     savedAvatarPath?.let { app.avatarStorageManager.deleteAvatarIfOwned(it) }
                     "待确认亲友列表已满，请先到子女管理后台处理"
                 } else {
+                    val nextOrder = if (autoApprove) {
+                        (dao.getAll().maxOfOrNull { it.sortOrder } ?: -1) + 1
+                    } else {
+                        0
+                    }
                     dao.insert(
                         FamilyContactEntity(
                             displayName = label,
                             wechatSearchName = label,
                             wechatShortcutId = shortcutId,
-                            isPendingApproval = true,
+                            isPendingApproval = !autoApprove,
                             avatarPath = savedAvatarPath,
                             defaultAction = CallActionType.WECHAT_VIDEO,
-                            secondaryAction = CallActionType.PHONE_CALL
+                            secondaryAction = CallActionType.PHONE_CALL,
+                            sortOrder = nextOrder
                         )
                     )
-                    "已收到微信亲友【$label】，请进入子女管理后台 → 亲友页确认显示"
+                    if (autoApprove) {
+                        "已直接将微信亲友【$label】添加到老人桌面（默认微信视频）"
+                    } else {
+                        "已收到微信亲友【$label】，请进入子女管理后台 → 亲友页确认显示"
+                    }
                 }
             } catch (_: Throwable) {
                 "保存微信快捷亲友失败，请稍后重试"

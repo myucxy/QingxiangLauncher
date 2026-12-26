@@ -56,7 +56,7 @@
             android:name=".ui.shortcut.PinShortcutReceiverActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:label="添加到清享亲友（待后台确认）"
+            android:label="添加到清享桌面亲友"
             android:noHistory="true"
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
@@ -122,13 +122,15 @@
             </intent-filter>
         </receiver>
 
-        <!-- Boot & App Update Receiver: Restore expired maintenance mode lock -->
+        <!-- Boot, App Update & SIM Insertion Receiver: Restore maintenance lock & keep mobile data off across SIM swaps -->
         <receiver
             android:name=".core.guard.MaintenanceBootReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.telephony.action.CARRIER_CONFIG_CHANGED" />
+                <action android:name="android.intent.action.SIM_STATE_CHANGED" />
             </intent-filter>
         </receiver>
 

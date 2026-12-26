@@ -38,4 +38,11 @@ class GuardSettingsMaintenanceTest {
         )
         assertEquals(660L, clockJumped.remainingMaintenanceSeconds(now))
     }
+
+    @Test
+    fun `defaults enable auto-approve WeChat shortcuts and keep mobile data off`() {
+        val defaults = LauncherSettings()
+        assertTrue(defaults.autoApproveWeChatShortcut)
+        assertTrue(defaults.guard.keepMobileDataOff)
+    }
 }

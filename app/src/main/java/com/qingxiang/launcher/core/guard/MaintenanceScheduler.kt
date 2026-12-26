@@ -3,6 +3,7 @@ package com.qingxiang.launcher.core.guard
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.telephony.CarrierConfigManager
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -60,22 +61,40 @@ class MaintenanceRelockWorker(
 }
 
 /**
- * Ensures expired maintenance windows are immediately re-locked after device reboot or app update.
+ * Ensures expired maintenance windows are immediately re-locked after device reboot or app update,
+ * and enforces default-off mobile data whenever a SIM card is inserted, swapped, or carrier config loads.
  */
 class MaintenanceBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) {
-            return
+        val isBootOrUpdate = action == Intent.ACTION_BOOT_COMPLETED ||
+            action == Intent.ACTION_MY_PACKAGE_REPLACED
+        val isSimEvent = when (action) {
+            CarrierConfigManager.ACTION_CARRIER_CONFIG_CHANGED -> true
+            ACTION_SIM_STATE_CHANGED -> {
+                val simState = intent.getStringExtra("ss").orEmpty()
+                simState.isBlank() || simState == "LOADED" || simState == "READY"
+            }
+            else -> false
         }
+        if (!isBootOrUpdate && !isSimEvent) return
+
         val app = context.applicationContext as? QingxiangApp ?: return
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                app.guardCoordinator.reconcileMaintenanceState()
+                if (isBootOrUpdate) {
+                    app.guardCoordinator.reconcileMaintenanceState()
+                } else {
+                    app.guardCoordinator.onSimOrCellularStateChanged()
+                }
             } finally {
                 pendingResult.finish()
             }
         }
+    }
+
+    companion object {
+        private const val ACTION_SIM_STATE_CHANGED = "android.intent.action.SIM_STATE_CHANGED"
     }
 }

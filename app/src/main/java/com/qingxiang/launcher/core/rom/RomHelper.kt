@@ -183,6 +183,21 @@ object RomHelper {
         startSafely(context, intent)
     }
 
+    /**
+     * Opens LunarisAOSP's built-in Launcher3 SettingsActivity (exported via APPLICATION_PREFERENCES)
+     * so guardians can toggle off Recents Screenshot / Lens buttons cleanly using native ROM settings.
+     */
+    fun openLunarisRecentsSettings(context: Context): Boolean {
+        val viaPrefAction = Intent(Intent.ACTION_APPLICATION_PREFERENCES).apply {
+            setClassName("com.android.launcher3", "com.android.launcher3.settings.SettingsActivity")
+        }
+        if (startSafely(context, viaPrefAction)) return true
+        val direct = Intent().apply {
+            setClassName("com.android.launcher3", "com.android.launcher3.settings.SettingsActivity")
+        }
+        return startSafely(context, direct)
+    }
+
     fun openVendorAutoStartSettings(context: Context) {
         val candidates = when (detectBrand(context)) {
             RomBrand.XIAOMI -> listOf(

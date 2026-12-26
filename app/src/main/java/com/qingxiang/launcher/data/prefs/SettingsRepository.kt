@@ -47,6 +47,7 @@ class SettingsRepository(private val context: Context) {
         val CLOCK_FORMAT = stringPreferencesKey("clock_format")
         val HOME_SECTION_ORDER = stringPreferencesKey("home_section_order")
         val HOME_SCROLL_DIRECTION = stringPreferencesKey("home_scroll_direction")
+        val AUTO_APPROVE_WECHAT_SHORTCUT = booleanPreferencesKey("auto_approve_wechat_shortcut")
 
         // TTS
         val TTS_MASTER = booleanPreferencesKey("tts_master")
@@ -172,7 +173,8 @@ class SettingsRepository(private val context: Context) {
         cardInteractionMode: CardInteractionMode? = null,
         clockFormatMode: ClockFormatMode? = null,
         homeSectionOrder: HomeSectionOrder? = null,
-        homeScrollDirection: HomeScrollDirection? = null
+        homeScrollDirection: HomeScrollDirection? = null,
+        autoApproveWeChatShortcut: Boolean? = null
     ) {
         context.qingxiangDataStore.edit { prefs ->
             fontScale?.let { prefs[Keys.FONT_SCALE] = it.name }
@@ -181,6 +183,7 @@ class SettingsRepository(private val context: Context) {
             clockFormatMode?.let { prefs[Keys.CLOCK_FORMAT] = it.name }
             homeSectionOrder?.let { prefs[Keys.HOME_SECTION_ORDER] = it.name }
             homeScrollDirection?.let { prefs[Keys.HOME_SCROLL_DIRECTION] = it.name }
+            autoApproveWeChatShortcut?.let { prefs[Keys.AUTO_APPROVE_WECHAT_SHORTCUT] = it }
         }
     }
 
@@ -229,6 +232,7 @@ class SettingsRepository(private val context: Context) {
             homeScrollDirection = prefs[Keys.HOME_SCROLL_DIRECTION]
                 ?.let { runCatching { HomeScrollDirection.valueOf(it) }.getOrNull() }
                 ?: HomeScrollDirection.VERTICAL,
+            autoApproveWeChatShortcut = prefs[Keys.AUTO_APPROVE_WECHAT_SHORTCUT] ?: true,
             tts = readTtsSettings(prefs),
             guard = readGuardSettings(prefs)
         )
@@ -278,7 +282,7 @@ class SettingsRepository(private val context: Context) {
             rootPrivateDnsHost = prefs[Keys.GUARD_ROOT_DNS_HOST] ?: "dns.alidns.com",
             rootPreviouslyGranted = prefs[Keys.GUARD_ROOT_PREVIOUSLY_GRANTED] ?: false,
             rootAutoHealEnabled = prefs[Keys.GUARD_ROOT_AUTO_HEAL] ?: true,
-            keepMobileDataOff = prefs[Keys.GUARD_KEEP_MOBILE_DATA_OFF] ?: false,
+            keepMobileDataOff = prefs[Keys.GUARD_KEEP_MOBILE_DATA_OFF] ?: true,
             lunarisBackupJson = prefs[Keys.GUARD_LUNARIS_BACKUP_JSON] ?: ""
         )
     }

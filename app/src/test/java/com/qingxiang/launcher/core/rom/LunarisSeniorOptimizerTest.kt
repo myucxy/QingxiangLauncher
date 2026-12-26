@@ -77,6 +77,13 @@ class LunarisSeniorOptimizerTest {
         assertTrue(shell.commands.contains("dumpsys deviceidle whitelist +com.tencent.mm"))
         assertTrue(shell.commands.contains("appops set com.qingxiang.launcher ACCESS_RESTRICTED_SETTINGS allow"))
         assertTrue(shell.commands.contains("settings put global captive_portal_https_url https://connect.rom.miui.com/generate_204"))
+        assertTrue(
+            shell.commands.contains(
+                "cmd overlay fabricate --target com.android.launcher3 --name ${LunarisSeniorOptimizer.RECENTS_CLEAR_ALL_OVERLAY_NAME} com.android.launcher3:string/recents_clear_all_title 0x03 '全部清除'"
+            )
+        )
+        assertTrue(shell.commands.contains("cmd overlay enable ${LunarisSeniorOptimizer.RECENTS_CLEAR_ALL_OVERLAY_ID}"))
+        assertTrue(result.backup.recentsClearAllLocalizedApplied)
         assertTrue(shell.commands.contains("cmd appops set com.spam.news POST_NOTIFICATION ignore"))
         // Essential & whitelisted apps must never be silenced, and injected package names rejected
         assertFalse(shell.commands.any { it.contains("com.tencent.mm POST_NOTIFICATION ignore") })
@@ -112,7 +119,8 @@ class LunarisSeniorOptimizerTest {
             sysuiQsTiles = "internet,flashlight,custom(com.demo/.Tile)",
             wasGesturalNav = true,
             privateDnsMode = "opportunistic",
-            silencedPackages = setOf("com.spam.news", "bad; id")
+            silencedPackages = setOf("com.spam.news", "bad; id"),
+            recentsClearAllLocalizedApplied = true
         )
 
         val restored = optimizer.restoreFromBackup(backup)
@@ -120,6 +128,7 @@ class LunarisSeniorOptimizerTest {
         assertTrue(shell.commands.contains("settings put system font_scale 1.0"))
         assertTrue(shell.commands.contains("settings put secure sysui_qs_tiles 'internet,flashlight,custom(com.demo/.Tile)'"))
         assertTrue(shell.commands.contains("cmd overlay enable com.android.internal.systemui.navbar.gestural"))
+        assertTrue(shell.commands.contains("cmd overlay disable ${LunarisSeniorOptimizer.RECENTS_CLEAR_ALL_OVERLAY_ID}"))
         assertTrue(shell.commands.contains("cmd appops set com.spam.news POST_NOTIFICATION allow"))
         assertFalse(shell.commands.any { it.contains("rm -rf") })
         assertFalse(shell.commands.any { it.contains("bad; id") })

@@ -153,25 +153,43 @@ class RootPolicyController(
 
     /**
      * Enables or disables cellular mobile data via Root without affecting voice calls or SMS.
-     * Also disables mobile_data_always_on when turning off to prevent standby cellular data leaks.
+     * Covers default data, dual-SIM slots (mobile_data0/1), dynamic newly-inserted SIM subscription IDs
+     * (`mobile_data<subId>`), and `mobile_data_always_on` so hot-swapping or inserting a SIM later
+     * never leaks cellular data.
      */
-    suspend fun setMobileDataEnabled(enabled: Boolean): Result<String> {
+    suspend fun setMobileDataEnabled(
+        enabled: Boolean,
+        activeSubIds: List<Int> = emptyList()
+    ): Result<String> {
+        val safeSubIds = activeSubIds.filter { it in 1..999 }.distinct()
         val commands = if (!enabled) {
-            listOf(
-                "svc data disable",
-                "settings put global mobile_data 0",
-                "settings put global mobile_data_always_on 0"
-            )
+            buildList {
+                add("svc data disable" to true)
+                add("cmd phone data disable" to false)
+                add("settings put global mobile_data 0" to true)
+                add("settings put global mobile_data0 0" to false)
+                add("settings put global mobile_data1 0" to false)
+                add("settings put global mobile_data_always_on 0" to false)
+                for (subId in safeSubIds) {
+                    if (subId != 1) {
+                        add("settings put global mobile_data$subId 0" to false)
+                    }
+                }
+            }
         } else {
-            listOf(
-                "svc data enable",
-                "settings put global mobile_data 1"
-            )
+            buildList {
+                add("svc data enable" to true)
+                add("cmd phone data enable" to false)
+                add("settings put global mobile_data 1" to true)
+                for (subId in safeSubIds) {
+                    add("settings put global mobile_data$subId 1" to false)
+                }
+            }
         }
         val failures = mutableListOf<String>()
-        for (cmd in commands) {
+        for ((cmd, required) in commands) {
             val res = shell.execRoot(cmd)
-            if (!res.isSuccess && !cmd.contains("mobile_data_always_on")) {
+            if (!res.isSuccess && required) {
                 failures.add("${cmd.substringBefore(' ')}: ${res.stderr.ifBlank { "code=${res.exitCode}" }}")
             }
         }

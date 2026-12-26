@@ -5,9 +5,12 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import com.qingxiang.launcher.core.accessibility.QingxiangAccessibilityService
@@ -16,6 +19,7 @@ import com.qingxiang.launcher.core.guard.dpc.DpcPolicyController
 import com.qingxiang.launcher.core.guard.root.RootPolicyController
 import com.qingxiang.launcher.core.rom.RomHelper
 import com.qingxiang.launcher.data.prefs.SettingsRepository
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,9 +75,12 @@ class GuardCoordinator(
     val status: StateFlow<GuardStatusSnapshot> = _status.asStateFlow()
 
     private val healMutex = Mutex()
+    private val mobileDataMutex = Mutex()
     private val processStartedElapsedMs: Long = SystemClock.elapsedRealtime()
     @Volatile
     private var lastAutoHealElapsedMs: Long = 0L
+    @Volatile
+    private var lastSimGuardElapsedMs: Long = 0L
 
     suspend fun refreshStatus(probeRoot: Boolean = false): GuardStatusSnapshot {
         val currentSettings = settingsRepository.getCurrent()
@@ -97,9 +104,17 @@ class GuardCoordinator(
                     reapplyFrozenPackages = emptySet()
                 )
             }
-            if (currentSettings.guard.keepMobileDataOff && isMobileDataSettingEnabled()) {
-                rootController.setMobileDataEnabled(false)
+            if (currentSettings.guard.keepMobileDataOff) {
+                enforceMobileDataOffLocked(
+                    isRootAvailable = true,
+                    forceApply = false
+                )
             }
+        } else if (!currentSettings.guard.isInMaintenance(now) &&
+            currentSettings.guard.keepMobileDataOff &&
+            dpcController.isDeviceOwner()
+        ) {
+            dpcController.setMobileNetworkConfigLocked(true)
         }
 
         val snapshot = GuardStatusSnapshot(
@@ -210,12 +225,10 @@ class GuardCoordinator(
             )
         }
         if (guard.keepMobileDataOff && !isInActiveMaintenance) {
-            if (dpcController.isDeviceOwner()) {
-                dpcController.setMobileNetworkConfigLocked(true)
-            }
-            if (isRoot && isMobileDataSettingEnabled()) {
-                rootController.setMobileDataEnabled(false)
-            }
+            enforceMobileDataOffLocked(
+                isRootAvailable = isRoot,
+                forceApply = true
+            )
         }
         // Update snapshot using already-probed Root state without triggering a second `su` probe
         if (shouldProbeRoot) {
@@ -224,23 +237,108 @@ class GuardCoordinator(
         refreshStatus(probeRoot = false)
     }
 
-    /** Checks primary & dual-SIM mobile_data global keys + TelephonyManager.isDataEnabled (if permitted). */
+    /**
+     * Triggered immediately when a SIM card is inserted/swapped, carrier config finishes loading,
+     * or a cellular network attempts to come online. Ensures newly assigned SIM subscription IDs
+     * cannot silently re-enable mobile data after initial no-SIM setup.
+     */
+    suspend fun onSimOrCellularStateChanged() {
+        val current = settingsRepository.getCurrent()
+        val guard = current.guard
+        if (!guard.keepMobileDataOff || guard.isInMaintenance()) return
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (lastSimGuardElapsedMs > 0L && (nowElapsed - lastSimGuardElapsedMs) < 1_500L) {
+            return
+        }
+        lastSimGuardElapsedMs = nowElapsed
+
+        val prev = _status.value
+        val shouldProbeRoot = !prev.rootProbed && (guard.rootPreviouslyGranted || prev.isRootAvailable)
+        val isRoot = if (shouldProbeRoot) {
+            rootController.isRootAvailable().also { probed ->
+                _status.value = _status.value.copy(isRootAvailable = probed, rootProbed = true)
+            }
+        } else {
+            prev.isRootAvailable
+        }
+
+        // Immediate pass + 2.5s follow-up pass to catch late CarrierConfig/DataNetworkController activation
+        enforceMobileDataOffLocked(isRootAvailable = isRoot, forceApply = true)
+        delay(2_500L)
+        val refreshed = settingsRepository.getCurrent().guard
+        if (refreshed.keepMobileDataOff && !refreshed.isInMaintenance()) {
+            enforceMobileDataOffLocked(isRootAvailable = isRoot, forceApply = isMobileDataSettingEnabled())
+        }
+    }
+
+    private suspend fun enforceMobileDataOffLocked(
+        isRootAvailable: Boolean,
+        forceApply: Boolean
+    ) {
+        mobileDataMutex.withLock {
+            if (dpcController.isDeviceOwner()) {
+                dpcController.setMobileNetworkConfigLocked(true)
+            }
+            if (isRootAvailable && (forceApply || isMobileDataSettingEnabled())) {
+                rootController.setMobileDataEnabled(
+                    enabled = false,
+                    activeSubIds = getActiveSubscriptionIds()
+                )
+            }
+        }
+    }
+
+    fun getActiveSubscriptionIds(): List<Int> {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return emptyList()
+        }
+        return runCatching {
+            val sm = context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? SubscriptionManager
+            sm?.activeSubscriptionInfoList
+                ?.map { it.subscriptionId }
+                ?.filter { it in 1..999 }
+                ?.distinct()
+                .orEmpty()
+        }.getOrDefault(emptyList())
+    }
+
+    /** Checks global/dual-SIM/per-subId mobile_data keys, TelephonyManager, and active cellular transport. */
     fun isMobileDataSettingEnabled(): Boolean {
+        val activeSubIds = getActiveSubscriptionIds()
         val globalOn = runCatching {
             val cr = context.contentResolver
-            Settings.Global.getInt(cr, "mobile_data", 0) != 0 ||
+            val baseOn = Settings.Global.getInt(cr, "mobile_data", 0) != 0 ||
                 Settings.Global.getInt(cr, "mobile_data0", 0) != 0 ||
                 Settings.Global.getInt(cr, "mobile_data1", 0) != 0 ||
                 Settings.Global.getInt(cr, "mobile_data_always_on", 0) != 0
+            baseOn || activeSubIds.any { subId ->
+                Settings.Global.getInt(cr, "mobile_data$subId", 0) != 0
+            }
         }.getOrDefault(false)
         if (globalOn) return true
+
+        val cellularActive = runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.allNetworks?.any { net ->
+                val caps = cm.getNetworkCapabilities(net)
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            } == true
+        }.getOrDefault(false)
+        if (cellularActive) return true
 
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) ==
             PackageManager.PERMISSION_GRANTED
         ) {
             return runCatching {
                 val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-                tm?.isDataEnabled == true
+                if (tm?.isDataEnabled == true) return@runCatching true
+                activeSubIds.any { subId ->
+                    tm?.createForSubscriptionId(subId)?.isDataEnabled == true
+                }
             }.getOrDefault(false)
         }
         return false

@@ -1,6 +1,13 @@
 package com.qingxiang.launcher
 
 import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.os.Build
+import android.telephony.SubscriptionManager
 import com.qingxiang.launcher.core.call.IncomingCallCoordinator
 import com.qingxiang.launcher.core.call.PhoneDialer
 import com.qingxiang.launcher.core.guard.GuardCoordinator
@@ -86,6 +93,54 @@ class QingxiangApp : Application() {
             guardCoordinator.reconcileMaintenanceState()
         }
         MaintenanceRelockWorker.schedulePeriodicSelfHeal(this)
+        registerMobileDataSimObservers()
+    }
+
+    /**
+     * Real-time guards for SIM hot-swap / re-insertion and cellular network activation:
+     * Even if the phone was initially configured with NO SIM card, inserting a SIM later
+     * triggers immediate mobile-data lockdown while keeping voice calls & SMS intact.
+     */
+    private fun registerMobileDataSimObservers() {
+        runCatching {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val cellularReq = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm?.registerNetworkCallback(
+                cellularReq,
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        if (cachedSettings.guard.keepMobileDataOff && !cachedSettings.guard.isInMaintenance()) {
+                            appScope.launch { guardCoordinator.onSimOrCellularStateChanged() }
+                        }
+                    }
+                }
+            )
+        }
+
+        runCatching {
+            val sm = getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? SubscriptionManager
+            val listener = object : SubscriptionManager.OnSubscriptionsChangedListener() {
+                private var initialized = false
+                override fun onSubscriptionsChanged() {
+                    if (!initialized) {
+                        initialized = true
+                        return
+                    }
+                    if (cachedSettings.guard.keepMobileDataOff && !cachedSettings.guard.isInMaintenance()) {
+                        appScope.launch { guardCoordinator.onSimOrCellularStateChanged() }
+                    }
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                sm?.addOnSubscriptionsChangedListener(mainExecutor, listener)
+            } else {
+                @Suppress("DEPRECATION")
+                sm?.addOnSubscriptionsChangedListener(listener)
+            }
+        }
     }
 
     override fun onTerminate() {

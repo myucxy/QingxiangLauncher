@@ -113,26 +113,32 @@ class RootPolicyControllerTest {
     }
 
     @Test
-    fun `controls cellular mobile data cleanly via svc data and global settings`() = runTest {
+    fun `controls cellular mobile data across default, dual-SIM, and dynamic subIds while rejecting invalid subIds`() = runTest {
         val fakeShell = FakeShellExecutor()
         val controller = RootPolicyController("com.qingxiang.launcher", fakeShell)
 
-        assertTrue(controller.setMobileDataEnabled(false).isSuccess)
+        assertTrue(controller.setMobileDataEnabled(false, activeSubIds = listOf(1, 3, -1, 5000, 3)).isSuccess)
         assertEquals(
             listOf(
                 "svc data disable",
+                "cmd phone data disable",
                 "settings put global mobile_data 0",
-                "settings put global mobile_data_always_on 0"
+                "settings put global mobile_data0 0",
+                "settings put global mobile_data1 0",
+                "settings put global mobile_data_always_on 0",
+                "settings put global mobile_data3 0"
             ),
             fakeShell.executedCommands
         )
 
         fakeShell.executedCommands.clear()
-        assertTrue(controller.setMobileDataEnabled(true).isSuccess)
+        assertTrue(controller.setMobileDataEnabled(true, activeSubIds = listOf(2)).isSuccess)
         assertEquals(
             listOf(
                 "svc data enable",
-                "settings put global mobile_data 1"
+                "cmd phone data enable",
+                "settings put global mobile_data 1",
+                "settings put global mobile_data2 1"
             ),
             fakeShell.executedCommands
         )

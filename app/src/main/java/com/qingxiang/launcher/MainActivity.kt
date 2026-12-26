@@ -196,6 +196,7 @@ class MainActivity : ComponentActivity() {
                                         onRefreshGuardStatus = viewModel::refreshGuardStatus,
                                         onSaveContact = viewModel::saveContact,
                                         onApprovePendingContact = viewModel::approvePendingContact,
+                                        onToggleAutoApproveWeChatShortcut = viewModel::toggleAutoApproveWeChatShortcut,
                                         onDeleteContact = viewModel::deleteContact,
                                         onMoveContact = viewModel::moveContact,
                                         onTogglePinApp = viewModel::togglePinApp,

@@ -17,7 +17,8 @@ enum class ThemeMode(val label: String) {
 
 @Serializable
 enum class CardInteractionMode(val label: String) {
-    SINGLE_TAP_DEFAULT("整卡一键直呼（最防误触）"),
+    SINGLE_TAP_DEFAULT("单按钮一键直呼（显示 1 个大按钮）"),
+    SINGLE_TAP_MINIMAL("纯头像极简（隐藏按钮，点击直接微信视频）"),
     DUAL_BUTTON("双大按钮（微信视频 + 电话/语音）")
 }
 
@@ -69,7 +70,7 @@ data class GuardSettings(
     val rootPrivateDnsHost: String = "dns.alidns.com",
     val rootPreviouslyGranted: Boolean = false,
     val rootAutoHealEnabled: Boolean = true,
-    val keepMobileDataOff: Boolean = false,
+    val keepMobileDataOff: Boolean = true,
     val lunarisBackupJson: String = ""
 ) {
     fun isInMaintenance(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
@@ -104,6 +105,7 @@ data class LauncherSettings(
     val clockFormatMode: ClockFormatMode = ClockFormatMode.HOUR_12,
     val homeSectionOrder: HomeSectionOrder = HomeSectionOrder.CONTACTS_FIRST,
     val homeScrollDirection: HomeScrollDirection = HomeScrollDirection.VERTICAL,
+    val autoApproveWeChatShortcut: Boolean = true,
     val tts: TtsSettings = TtsSettings(),
     val guard: GuardSettings = GuardSettings()
 ) {

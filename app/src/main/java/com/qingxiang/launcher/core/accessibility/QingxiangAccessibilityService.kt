@@ -1,24 +1,30 @@
 package com.qingxiang.launcher.core.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Path
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.annotation.RequiresApi
 import com.qingxiang.launcher.QingxiangApp
 import com.qingxiang.launcher.core.guard.rules.GuardDecision
 import com.qingxiang.launcher.core.guard.rules.GuardRuleEngine
 import com.qingxiang.launcher.core.wechat.UiNodeSnapshot
 import com.qingxiang.launcher.core.wechat.UiScreenSnapshot
+import com.qingxiang.launcher.core.wechat.VisualLocateStatus
 import com.qingxiang.launcher.core.wechat.WeChatAutomationCommand
 import com.qingxiang.launcher.core.wechat.WeChatCallRequest
 import com.qingxiang.launcher.core.wechat.WeChatCallStage
 import com.qingxiang.launcher.core.wechat.WeChatCallStateMachine
 import com.qingxiang.launcher.core.wechat.WeChatRuleConfig
+import com.qingxiang.launcher.core.wechat.WeChatVisualCallAndroidHelper
+import com.qingxiang.launcher.core.wechat.WeChatVisualCallLocator
 import com.qingxiang.launcher.data.db.BlockLogEntity
 import com.qingxiang.launcher.data.db.CallActionType
 import com.qingxiang.launcher.data.db.FamilyContactEntity
@@ -33,6 +39,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -67,6 +77,10 @@ class QingxiangAccessibilityService : AccessibilityService() {
     private var cachedWeChatRuleConfig: WeChatRuleConfig = WeChatRuleConfig()
     @Volatile
     private var callWatchdogJob: Job? = null
+    @Volatile
+    private var visualFallbackJob: Job? = null
+    @Volatile
+    private var activeCallLaunchedViaShortcut: Boolean = false
     @Volatile
     private var lastTraverseTimeMs: Long = 0L
     @Volatile
@@ -121,6 +135,7 @@ class QingxiangAccessibilityService : AccessibilityService() {
 
             // 1. Active WeChat outgoing call automation takes priority
             if (isWeChatAutomationRunning()) {
+                if (visualFallbackJob?.isActive == true) return
                 if (resolvedPkg == activeRuleConfig.wechatPackage && snapshot.nodes.size <= 1) {
                     weChatEmptyRootCount++
                     Log.w(TAG, "WeChat window returned empty accessibility tree (count=$weChatEmptyRootCount)")
@@ -261,16 +276,26 @@ class QingxiangAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun finishWeChatAutomationSuccess() {
+    private fun finishWeChatAutomationSuccess(cancelVisualJob: Boolean = true) {
         callWatchdogJob?.cancel()
         callWatchdogJob = null
+        if (cancelVisualJob) {
+            visualFallbackJob?.cancel()
+        }
+        visualFallbackJob = null
+        activeCallLaunchedViaShortcut = false
         stateMachine.reset()
         _weChatCallState.value = WeChatCallUiState.Idle
     }
 
-    private fun finishWeChatAutomationFailed(reason: String) {
+    private fun finishWeChatAutomationFailed(reason: String, cancelVisualJob: Boolean = true) {
         callWatchdogJob?.cancel()
         callWatchdogJob = null
+        if (cancelVisualJob) {
+            visualFallbackJob?.cancel()
+        }
+        visualFallbackJob = null
+        activeCallLaunchedViaShortcut = false
         stateMachine.reset()
         _weChatCallState.value = WeChatCallUiState.Failed(reason)
         val app = applicationContext as? QingxiangApp ?: return
@@ -414,6 +439,8 @@ class QingxiangAccessibilityService : AccessibilityService() {
 
         // Prepare and arm stateMachine BEFORE launching WeChat so early accessibility events are never missed
         callWatchdogJob?.cancel()
+        visualFallbackJob?.cancel()
+        visualFallbackJob = null
         activeRuleConfig = ruleConfig
         weChatEmptyRootCount = 0
         val app = applicationContext as? QingxiangApp
@@ -437,6 +464,7 @@ class QingxiangAccessibilityService : AccessibilityService() {
         } else {
             false
         }
+        activeCallLaunchedViaShortcut = shortcutLaunched
 
         if (!shortcutLaunched) {
             if (fallbackLaunchIntent == null) {
@@ -474,22 +502,44 @@ class QingxiangAccessibilityService : AccessibilityService() {
             statusText = if (shortcutLaunched) "已直达亲友聊天页，正在发起通话..." else "正在打开微信..."
         )
 
-        // Deterministic watchdog: ticks every 0.9s so settle window, retry, backup-name search, and timeout work even with 0 UI events
+        // Deterministic watchdog: ticks every 0.7s so settle window, retry, visual fallback, and timeout work even with 0 UI events
         callWatchdogJob = mainScope.launch {
             while (isActive && isWeChatAutomationRunning()) {
-                delay(900L)
+                delay(700L)
                 if (!isWeChatAutomationRunning()) break
                 val now = System.currentTimeMillis()
                 val req = stateMachine.activeRequest ?: break
                 if (now - req.startedAtMs > ruleConfig.callTimeoutMs) {
-                    val reason = if (weChatEmptyRootCount >= 3) {
-                        "当前微信版本屏蔽了无障碍界面读取，建议将亲友号码存入系统通讯录并同步微信后直拨"
+                    val reason = if (weChatEmptyRootCount >= 2) {
+                        if (activeCallLaunchedViaShortcut) {
+                            "已进入聊天窗口，请点击右下角加号发起${req.callType.label}"
+                        } else {
+                            "当前微信版本隐藏了无障碍界面，建议在微信聊天页点“添加到桌面”快捷方式后再拨打"
+                        }
                     } else {
                         "打开微信超时，请确认微信号或备注名填写正确"
                     }
                     finishWeChatAutomationFailed(reason)
                     break
                 }
+
+                // When WeChat 8.0.52+ / 8.0.79 strips its accessibility tree on a pinned shortcut chat,
+                // seamlessly switch to official Android 11+ takeScreenshot() + same-font visual locator.
+                if (activeCallLaunchedViaShortcut &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    weChatEmptyRootCount >= 2 &&
+                    (now - req.startedAtMs) >= 900L &&
+                    visualFallbackJob == null
+                ) {
+                    visualFallbackJob = scope.launch(Dispatchers.Default) {
+                        runWeChatVisualCallSequence(req, ruleConfig)
+                    }
+                    continue
+                }
+
+                // Avoid fighting with the active visual locator sequence
+                if (visualFallbackJob?.isActive == true) continue
+
                 val bestRoot = findBestRootForPackage(ruleConfig.wechatPackage)
                 if (bestRoot == null) {
                     evaluateCurrentRootWindow(ruleConfig.wechatPackage, "", now, preFetchedRoot = null)
@@ -506,9 +556,268 @@ class QingxiangAccessibilityService : AccessibilityService() {
         return true
     }
 
+    @RequiresApi(Build.VERSION_CODES.R)
+    private suspend fun runWeChatVisualCallSequence(
+        req: WeChatCallRequest,
+        ruleConfig: WeChatRuleConfig
+    ) {
+        Log.i(TAG, "Starting visual fallback for shortcut chat (${req.callType.name})")
+        _weChatCallState.value = WeChatCallUiState.Dialing(
+            displayName = req.displayName,
+            actionLabel = req.callType.label,
+            statusText = "正在自动定位聊天通话入口..."
+        )
+
+        val templates = WeChatVisualCallAndroidHelper.getOrBuildTemplates(this)
+        val rawDensity = resources.displayMetrics.density
+
+        // Phase 1: Locate bottom-right "+" button in ChattingUI (up to 2 attempts for transition settle)
+        var chatShot = WeChatVisualCallAndroidHelper.captureScreenFrame(this)
+        if (chatShot == null) {
+            Log.w(TAG, "Visual fallback failed: takeScreenshot returned null at Phase 1")
+            withContext(Dispatchers.Main.immediate) {
+                finishWeChatAutomationFailed(
+                    "已进入聊天窗口，请点击右下角加号发起${req.callType.label}",
+                    cancelVisualJob = false
+                )
+            }
+            return
+        }
+
+        var effDensity = rawDensity / chatShot.subsample.toFloat()
+        var appBottomScaled = WeChatVisualCallAndroidHelper.getAppWindowBottomPx(this, chatShot.fullHeight) / chatShot.subsample
+        var plusRes = WeChatVisualCallLocator.findChatPlusButton(chatShot.frame, appBottomScaled, effDensity)
+        Log.i(TAG, "Visual Phase 1a: status=${plusRes.status} note=${plusRes.debugNote}")
+
+        if (plusRes.status == VisualLocateStatus.NOT_CHAT_SCREEN && isWeChatAutomationRunning()) {
+            delay(500L)
+            val retryShot = WeChatVisualCallAndroidHelper.captureScreenFrame(this)
+            if (retryShot != null) {
+                chatShot = retryShot
+                effDensity = rawDensity / chatShot.subsample.toFloat()
+                appBottomScaled = WeChatVisualCallAndroidHelper.getAppWindowBottomPx(this, chatShot.fullHeight) / chatShot.subsample
+                plusRes = WeChatVisualCallLocator.findChatPlusButton(chatShot.frame, appBottomScaled, effDensity)
+                Log.i(TAG, "Visual Phase 1b: status=${plusRes.status} note=${plusRes.debugNote}")
+            }
+        }
+
+        if (plusRes.status == VisualLocateStatus.DRAFT_SEND_BUTTON_PRESENT) {
+            withContext(Dispatchers.Main.immediate) {
+                finishWeChatAutomationFailed(
+                    "聊天框有未发送文字，请清空后或手动发起${req.callType.label}",
+                    cancelVisualJob = false
+                )
+            }
+            return
+        }
+
+        if (plusRes.status != VisualLocateStatus.FOUND || !isWeChatStillForeground(ruleConfig.wechatPackage)) {
+            Log.w(TAG, "Visual Phase 1 aborted: status=${plusRes.status}")
+            withContext(Dispatchers.Main.immediate) {
+                finishWeChatAutomationFailed(
+                    "已进入聊天窗口，请点击右下角加号发起${req.callType.label}",
+                    cancelVisualJob = false
+                )
+            }
+            return
+        }
+
+        val tappedPlus = dispatchSingleTap(plusRes.x * chatShot.subsample, plusRes.y * chatShot.subsample)
+        if (!tappedPlus || !isWeChatAutomationRunning()) {
+            withContext(Dispatchers.Main.immediate) {
+                finishWeChatAutomationFailed("已进入聊天窗口，请点击右下角加号发起通话", cancelVisualJob = false)
+            }
+            return
+        }
+
+        // Phase 2: Wait for AppPanel to expand and locate "视频通话" tile
+        _weChatCallState.value = WeChatCallUiState.Dialing(
+            displayName = req.displayName,
+            actionLabel = req.callType.label,
+            statusText = "正在定位微信视频通话按钮..."
+        )
+        delay(620L)
+        if (!isWeChatAutomationRunning() || !isWeChatStillForeground(ruleConfig.wechatPackage)) return
+
+        var panelShot = WeChatVisualCallAndroidHelper.captureScreenFrame(this)
+        if (panelShot == null) {
+            withContext(Dispatchers.Main.immediate) {
+                finishWeChatAutomationFailed("已展开功能栏，请点击视频通话", cancelVisualJob = false)
+            }
+            return
+        }
+        var videoTileRes = WeChatVisualCallLocator.findAppPanelVideoCall(
+            before = chatShot.frame,
+            after = panelShot.frame,
+            templates = templates,
+            appBottomPx = appBottomScaled,
+            density = effDensity
+        )
+        Log.i(TAG, "Visual Phase 2a: status=${videoTileRes.status} note=${videoTileRes.debugNote}")
+
+        if (videoTileRes.status != VisualLocateStatus.FOUND && isWeChatAutomationRunning()) {
+            delay(480L)
+            val retryPanel = WeChatVisualCallAndroidHelper.captureScreenFrame(this)
+            if (retryPanel != null) {
+                panelShot = retryPanel
+                videoTileRes = WeChatVisualCallLocator.findAppPanelVideoCall(
+                    before = chatShot.frame,
+                    after = panelShot.frame,
+                    templates = templates,
+                    appBottomPx = appBottomScaled,
+                    density = effDensity
+                )
+                Log.i(TAG, "Visual Phase 2b: status=${videoTileRes.status} note=${videoTileRes.debugNote}")
+            }
+        }
+
+        if (videoTileRes.status != VisualLocateStatus.FOUND || !isWeChatStillForeground(ruleConfig.wechatPackage)) {
+            Log.w(TAG, "Visual Phase 2 aborted: status=${videoTileRes.status} note=${videoTileRes.debugNote}")
+            withContext(Dispatchers.Main.immediate) {
+                val msg = if (videoTileRes.status == VisualLocateStatus.VIDEO_ENTRY_NOT_FOUND) {
+                    "当前聊天未找到视频通话入口，请确认不是本机微信号或群聊"
+                } else {
+                    "已进入聊天窗口，请点击右下角加号发起${req.callType.label}"
+                }
+                finishWeChatAutomationFailed(msg, cancelVisualJob = false)
+            }
+            return
+        }
+
+        val tappedVideoEntry = dispatchSingleTap(
+            videoTileRes.x * panelShot.subsample,
+            videoTileRes.y * panelShot.subsample
+        )
+        if (!tappedVideoEntry || !isWeChatAutomationRunning()) {
+            withContext(Dispatchers.Main.immediate) {
+                finishWeChatAutomationFailed("请点击视频通话发起通话", cancelVisualJob = false)
+            }
+            return
+        }
+
+        // Phase 3: Wait for Bottom Action Sheet ("视频通话" / "语音通话" / "取消") and tap exact mode
+        _weChatCallState.value = WeChatCallUiState.Dialing(
+            displayName = req.displayName,
+            actionLabel = req.callType.label,
+            statusText = "正在确认发起${req.callType.label}..."
+        )
+        delay(520L)
+        if (!isWeChatAutomationRunning() || !isWeChatStillForeground(ruleConfig.wechatPackage)) return
+
+        var sheetShot = WeChatVisualCallAndroidHelper.captureScreenFrame(this)
+        if (sheetShot == null) {
+            withContext(Dispatchers.Main.immediate) {
+                finishWeChatAutomationFailed("请点击${req.callType.label}", cancelVisualJob = false)
+            }
+            return
+        }
+        var optionRes = WeChatVisualCallLocator.findBottomSheetCallOption(
+            before = panelShot.frame,
+            after = sheetShot.frame,
+            actionType = req.callType,
+            templates = templates,
+            appBottomPx = appBottomScaled,
+            density = effDensity
+        )
+        Log.i(TAG, "Visual Phase 3a: status=${optionRes.status} note=${optionRes.debugNote}")
+
+        if (optionRes.status != VisualLocateStatus.FOUND && isWeChatAutomationRunning()) {
+            delay(480L)
+            val retrySheet = WeChatVisualCallAndroidHelper.captureScreenFrame(this)
+            if (retrySheet != null) {
+                sheetShot = retrySheet
+                optionRes = WeChatVisualCallLocator.findBottomSheetCallOption(
+                    before = panelShot.frame,
+                    after = sheetShot.frame,
+                    actionType = req.callType,
+                    templates = templates,
+                    appBottomPx = appBottomScaled,
+                    density = effDensity
+                )
+                Log.i(TAG, "Visual Phase 3b: status=${optionRes.status} note=${optionRes.debugNote}")
+            }
+        }
+
+        if (optionRes.status != VisualLocateStatus.FOUND || !isWeChatStillForeground(ruleConfig.wechatPackage)) {
+            Log.w(TAG, "Visual Phase 3 aborted: status=${optionRes.status} note=${optionRes.debugNote}")
+            withContext(Dispatchers.Main.immediate) {
+                finishWeChatAutomationFailed("请手动点击屏幕中的${req.callType.label}", cancelVisualJob = false)
+            }
+            return
+        }
+
+        val tappedOption = dispatchSingleTap(
+            optionRes.x * sheetShot.subsample,
+            optionRes.y * sheetShot.subsample
+        )
+        Log.i(TAG, "Visual Phase 3 tap result=$tappedOption")
+        withContext(Dispatchers.Main.immediate) {
+            if (tappedOption) {
+                finishWeChatAutomationSuccess(cancelVisualJob = false)
+            } else {
+                finishWeChatAutomationFailed("请手动点击屏幕中的${req.callType.label}", cancelVisualJob = false)
+            }
+        }
+    }
+
+    private fun isWeChatStillForeground(wechatPackage: String): Boolean {
+        val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
+        if (activeRoot != null) {
+            val pkg = activeRoot.packageName?.toString().orEmpty()
+            safeRecycle(activeRoot)
+            if (pkg == wechatPackage) return true
+        }
+        val allWindows = runCatching { windows }.getOrNull().orEmpty()
+        for (win in allWindows) {
+            if (win.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+            if (!win.isFocused && !win.isActive) continue
+            val root = runCatching { win.root }.getOrNull() ?: continue
+            val pkg = root.packageName?.toString().orEmpty()
+            safeRecycle(root)
+            if (pkg == wechatPackage) return true
+        }
+        return false
+    }
+
+    private suspend fun dispatchSingleTap(x: Float, y: Float): Boolean {
+        val dm = resources.displayMetrics
+        val safeX = x.coerceIn(1f, (dm.widthPixels - 2).coerceAtLeast(1).toFloat())
+        val safeY = y.coerceIn(1f, (dm.heightPixels - 2).coerceAtLeast(1).toFloat())
+        return withContext(Dispatchers.Main.immediate) {
+            withTimeoutOrNull(1_200L) {
+                suspendCancellableCoroutine { cont ->
+                    val path = Path().apply { moveTo(safeX, safeY) }
+                    val stroke = GestureDescription.StrokeDescription(path, 0L, 55L)
+                    val gesture = GestureDescription.Builder().addStroke(stroke).build()
+                    val dispatched = runCatching {
+                        dispatchGesture(
+                            gesture,
+                            object : GestureResultCallback() {
+                                override fun onCompleted(gestureDescription: GestureDescription?) {
+                                    if (cont.isActive) cont.resume(true)
+                                }
+
+                                override fun onCancelled(gestureDescription: GestureDescription?) {
+                                    if (cont.isActive) cont.resume(false)
+                                }
+                            },
+                            null
+                        )
+                    }.getOrDefault(false)
+                    if (!dispatched && cont.isActive) {
+                        cont.resume(false)
+                    }
+                }
+            } ?: false
+        }
+    }
+
     fun cancelActiveWeChatCall() {
         callWatchdogJob?.cancel()
         callWatchdogJob = null
+        visualFallbackJob?.cancel()
+        visualFallbackJob = null
+        activeCallLaunchedViaShortcut = false
         stateMachine.reset()
         _weChatCallState.value = WeChatCallUiState.Idle
     }
@@ -598,6 +907,7 @@ class QingxiangAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         callWatchdogJob?.cancel()
+        visualFallbackJob?.cancel()
         if (instance === this) instance = null
         scope.cancel()
         mainScope.cancel()

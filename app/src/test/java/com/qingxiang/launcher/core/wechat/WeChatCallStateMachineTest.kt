@@ -400,4 +400,30 @@ class WeChatCallStateMachineTest {
         assertEquals(20, (sm.onScreenUpdated(dialog, 4_600L) as WeChatAutomationCommand.ClickNode).nodeId)
         assertEquals(WeChatCallStage.COMPLETED, sm.stage)
     }
+
+    @Test
+    fun `never dispatches PerformBack or leaves shortcut stage when WeChat strips accessibility tree`() {
+        val sm = WeChatCallStateMachine()
+        sm.start(
+            WeChatCallRequest(
+                displayName = "老伴",
+                primaryWeChatName = "老伴",
+                launchedDirectlyToChat = true,
+                callType = CallActionType.WECHAT_VIDEO,
+                startedAtMs = 1_000L
+            )
+        )
+
+        // WeChat 8.0.79 empty root shell (nodes=1, no text/desc/clickable/editable)
+        val strippedTree = UiScreenSnapshot(
+            packageName = wechatPkg,
+            nodes = listOf(UiNodeSnapshot(id = 1))
+        )
+
+        // Must stay in WAITING_FOR_SHORTCUT_CHAT and return Wait even past 3.5s fallback window
+        assertEquals(WeChatAutomationCommand.Wait, sm.onScreenUpdated(strippedTree, 2_000L))
+        assertEquals(WeChatAutomationCommand.Wait, sm.onScreenUpdated(strippedTree, 5_000L))
+        assertEquals(WeChatAutomationCommand.Wait, sm.onScreenUpdated(strippedTree, 7_000L))
+        assertEquals(WeChatCallStage.WAITING_FOR_SHORTCUT_CHAT, sm.stage)
+    }
 }

@@ -72,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -881,28 +882,33 @@ private fun FamilyContactCard(
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
-            Spacer(modifier = Modifier.height(8.dp))
 
-            ActionBadgeButton(
-                actionType = contact.defaultAction,
-                onClick = firePrimary,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 60.dp)
-            )
-
-            if (interactionMode == CardInteractionMode.DUAL_BUTTON &&
-                secondaryAction != null &&
-                secondaryAction != contact.defaultAction
-            ) {
+            if (interactionMode != CardInteractionMode.SINGLE_TAP_MINIMAL) {
                 Spacer(modifier = Modifier.height(8.dp))
+
                 ActionBadgeButton(
-                    actionType = secondaryAction,
-                    onClick = fireSecondary,
+                    actionType = contact.defaultAction,
+                    onClick = firePrimary,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 56.dp)
+                        .heightIn(min = 60.dp)
                 )
+
+                if (interactionMode == CardInteractionMode.DUAL_BUTTON &&
+                    secondaryAction != null &&
+                    secondaryAction != contact.defaultAction
+                ) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ActionBadgeButton(
+                        actionType = secondaryAction,
+                        onClick = fireSecondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.height(2.dp))
             }
         }
     }
@@ -961,6 +967,7 @@ fun ContactAvatarView(
             model = resolvedModel,
             contentDescription = displayName,
             contentScale = ContentScale.Crop,
+            filterQuality = FilterQuality.High,
             modifier = modifier
         )
     } else {

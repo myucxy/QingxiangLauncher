@@ -185,6 +185,13 @@ class WeChatCallStateMachine(
             return WeChatAutomationCommand.Wait
         }
 
+        // WeChat 8.0.52+ / 8.0.79 strips its AccessibilityNodeInfo tree to a 1-node empty shell
+        // for third-party accessibility services. Never fall back to Search or dispatch blind Back
+        // presses when the tree is empty (doing so kicks an already-opened shortcut chat back to Home).
+        if (isEmptyWeChatTree(screen)) {
+            return WeChatAutomationCommand.Wait
+        }
+
         // Dedicated settle stage when launched via WeChat pinned shortcut:
         // Never act on a stale pre-existing chat room during the initial trampoline window,
         // and never derail into Search while LauncherUI is briefly flashing before ChattingUI opens.
@@ -418,6 +425,12 @@ class WeChatCallStateMachine(
                     } &&
                     node.matchesName(candidate.value)
             }
+        }
+    }
+
+    private fun isEmptyWeChatTree(screen: UiScreenSnapshot): Boolean {
+        return screen.nodes.size <= 1 && screen.nodes.all {
+            it.text.isBlank() && it.contentDescription.isBlank() && !it.clickable && !it.editable
         }
     }
 

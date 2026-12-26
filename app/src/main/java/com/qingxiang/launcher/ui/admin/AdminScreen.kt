@@ -167,6 +167,7 @@ fun AdminScreen(
     onRefreshGuardStatus: (probeRoot: Boolean) -> Unit,
     onSaveContact: (FamilyContactEntity, Uri?) -> Unit,
     onApprovePendingContact: (FamilyContactEntity) -> Unit,
+    onToggleAutoApproveWeChatShortcut: (Boolean) -> Unit,
     onDeleteContact: (FamilyContactEntity) -> Unit,
     onMoveContact: (Int, Int) -> Unit,
     onTogglePinApp: (InstalledAppInfo, Boolean) -> Unit,
@@ -299,6 +300,8 @@ fun AdminScreen(
                     0 -> ContactsAdminTab(
                         contacts = contacts,
                         pendingContacts = pendingContacts,
+                        autoApproveWeChatShortcut = settings.autoApproveWeChatShortcut,
+                        onToggleAutoApproveWeChatShortcut = onToggleAutoApproveWeChatShortcut,
                         onEdit = { editingContact = it },
                         onApprovePending = onApprovePendingContact,
                         onRequestDelete = { deletingContact = it },
@@ -484,31 +487,41 @@ private fun CollapsibleRowHeader(
 private fun ContactsAdminTab(
     contacts: List<FamilyContactEntity>,
     pendingContacts: List<FamilyContactEntity>,
+    autoApproveWeChatShortcut: Boolean,
+    onToggleAutoApproveWeChatShortcut: (Boolean) -> Unit,
     onEdit: (FamilyContactEntity) -> Unit,
     onApprovePending: (FamilyContactEntity) -> Unit,
     onRequestDelete: (FamilyContactEntity) -> Unit,
     onMove: (Int, Int) -> Unit
 ) {
-    if (contacts.isEmpty() && pendingContacts.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "支持 3 种快捷添加方式：\n1. 点击右下角 + 手动添加或「从通讯录导入」；\n2. 在微信亲友资料页右上角点「添加到桌面」，自动带头像进入此处待确认；\n3. 在系统通讯录「分享联系人」给清享桌面。\n（无亲友时老人主屏自动隐藏亲友栏）",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        return
-    }
-
     LazyColumn(
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        item(key = "wechat_auto_approve_switch") {
+            AdminSectionCard {
+                SwitchRow(
+                    title = "微信「添加到桌面」免复核直接显示",
+                    subtitle = "默认开启：在微信里把亲友添加到桌面时自动显示到老人主屏（默认一键微信视频）；关闭后则先进入待确认区由子女审核",
+                    checked = autoApproveWeChatShortcut,
+                    onCheckedChange = onToggleAutoApproveWeChatShortcut
+                )
+            }
+        }
+
+        if (contacts.isEmpty() && pendingContacts.isEmpty()) {
+            item(key = "contacts_empty_guide") {
+                AdminSectionCard(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                ) {
+                    Text(
+                        text = "支持 3 种快捷添加方式：\n1. 点击右下角 + 手动添加或「从通讯录导入」；\n2. 在微信亲友资料页右上角点「添加到桌面」，自动带头像添加；\n3. 在系统通讯录「分享联系人」给清享桌面。\n（无亲友时老人主屏自动隐藏亲友栏）",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
         if (pendingContacts.isNotEmpty()) {
             item(key = "pending_contacts_header") {
                 AdminSectionCard(
@@ -1558,6 +1571,11 @@ private fun GuardAndHealthTab(
                     guardStatus = guardStatus,
                     onApply = onApplyLunarisOptimization,
                     onRequestRestore = { confirmRestoreLunaris = true },
+                    onOpenRecentsSettings = {
+                        if (!RomHelper.openLunarisRecentsSettings(context)) {
+                            onShowMessage("未能直接打开系统最近任务设置")
+                        }
+                    },
                     onCopyAdbCommand = {
                         copyToClipboard(context, ".\\scripts\\optimize-lunaris-senior.ps1")
                         onShowMessage("已复制免 Root ADB 一键脚本命令，连接电脑在项目目录运行即可")
@@ -2311,6 +2329,7 @@ private fun LunarisOptimizationCard(
     guardStatus: GuardStatusSnapshot,
     onApply: (LunarisOptimizationOptions) -> Unit,
     onRequestRestore: () -> Unit,
+    onOpenRecentsSettings: () -> Unit,
     onCopyAdbCommand: () -> Unit
 ) {
     var options by remember { mutableStateOf(LunarisOptimizationOptions()) }
@@ -2372,6 +2391,9 @@ private fun LunarisOptimizationCard(
             LunarisOptionCheckRow("修复国内 Wi-Fi 叹号检测（切换国内 204 服务器）", options.fixChinaCaptivePortal) {
                 options = options.copy(fixChinaCaptivePortal = it)
             }
+            LunarisOptionCheckRow("汉化最近任务底部 Clear all 为「全部清除」（原生 FRRO 叠层）", options.localizeRecentsClearAll) {
+                options = options.copy(localizeRecentsClearAll = it)
+            }
             LunarisOptionCheckRow(
                 "开启私人 DNS（谨慎：境外 DNS 在国内宽带可能触发断网，建议保持关闭）",
                 options.privateDnsAdBlock
@@ -2402,6 +2424,14 @@ private fun LunarisOptimizationCard(
                     onClick = onRequestRestore
                 ) { Text("一键还原", color = AlertRed) }
             }
+        }
+
+        OutlinedButton(
+            contentPadding = CompactButtonPadding,
+            onClick = onOpenRecentsSettings,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("打开系统最近任务设置（可关闭「截屏 / Lens」按钮）")
         }
 
         if (!guardStatus.isRootAvailable && !guardStatus.isDeviceOwner) {
@@ -2450,8 +2480,8 @@ private fun MobileDataGuardCard(
             )
         }
         SwitchRow(
-            title = "默认始终关闭移动数据",
-            subtitle = "防止老人离开 Wi-Fi 误跑高额流量（正常拨打/接听电话与收发短信完全不受影响）；重启或误触后自动保持关闭。",
+            title = "默认始终关闭移动数据（插卡/换卡持续生效）",
+            subtitle = "默认开启：即使未插卡也会预先开启，重新插卡、换卡或重启后自动保持断流防偷跑话费（正常打电话与发短信不受影响）。",
             checked = keepMobileDataOff,
             onCheckedChange = onToggleKeepMobileDataOff
         )

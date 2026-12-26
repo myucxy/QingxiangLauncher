@@ -81,6 +81,18 @@ class BackupCodecTest {
     }
 
     @Test
+    fun `persists minimal avatar-only card mode and auto-approve WeChat shortcut flag`() {
+        val settings = LauncherSettings(
+            cardInteractionMode = CardInteractionMode.SINGLE_TAP_MINIMAL,
+            autoApproveWeChatShortcut = false
+        )
+        val json = BackupCodec.exportToJson(settings, emptyList(), emptyList(), nowEpochMs = 1_700_000_000L)
+        val imported = BackupCodec.importFromJson(json).getOrThrow()
+        assertEquals(CardInteractionMode.SINGLE_TAP_MINIMAL, imported.cardInteractionMode)
+        assertFalse(imported.autoApproveWeChatShortcut)
+    }
+
+    @Test
     fun `rejects malformed JSON and unsupported future schema versions`() {
         assertTrue(BackupCodec.importFromJson("{bad json").isFailure)
         assertTrue(BackupCodec.importFromJson("""{"schemaVersion": 99}""").isFailure)

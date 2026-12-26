@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.media.ExifInterface
 import android.net.Uri
 import androidx.core.content.FileProvider
@@ -45,7 +46,7 @@ class AvatarStorageManager(private val context: Context) {
         }
     }
 
-    suspend fun importAndCropSquare(sourceUri: Uri, targetSizePx: Int = 512): Result<String> =
+    suspend fun importAndCropSquare(sourceUri: Uri, targetSizePx: Int = 1024): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val exifMatrix = readExifTransformMatrix(sourceUri)
@@ -73,7 +74,7 @@ class AvatarStorageManager(private val context: Context) {
 
                 val outFile = File(avatarDir, "avatar_${UUID.randomUUID()}.jpg")
                 FileOutputStream(outFile).use { fos ->
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 95, fos)
                 }
                 scaled.recycle()
                 outFile.absolutePath
@@ -81,17 +82,18 @@ class AvatarStorageManager(private val context: Context) {
         }
 
     /**
-     * Saves an in-memory Bitmap (e.g., imported WeChat shortcut avatar) as a square JPEG in private storage.
-     * Composites onto an opaque white background so transparent adaptive-icon corners never turn black.
+     * Saves an in-memory Bitmap (e.g., imported WeChat shortcut avatar) as a lossless square PNG
+     * in private storage with anti-aliased high-quality filtering and opaque white compositing
+     * (prevents both transparent-corner blackening and JPEG compression blur on smaller icons).
      */
-    suspend fun saveBitmapAsAvatar(source: Bitmap, targetSizePx: Int = 512): Result<String> =
+    suspend fun saveBitmapAsAvatar(source: Bitmap, targetSizePx: Int = 1024): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val side = min(source.width, source.height).coerceAtLeast(1)
                 val xOffset = (source.width - side) / 2
                 val yOffset = (source.height - side) / 2
                 val outSize = min(side, targetSizePx)
-                val outFile = File(avatarDir, "avatar_${UUID.randomUUID()}.jpg")
+                val outFile = File(avatarDir, "avatar_${UUID.randomUUID()}.png")
                 var cropped: Bitmap? = null
                 var opaque: Bitmap? = null
                 try {
@@ -100,11 +102,12 @@ class AvatarStorageManager(private val context: Context) {
                     val canvas = Canvas(opaque)
                     canvas.drawColor(Color.WHITE)
                     val dstRect = android.graphics.Rect(0, 0, outSize, outSize)
-                    canvas.drawBitmap(cropped, null, dstRect, null)
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+                    canvas.drawBitmap(cropped, null, dstRect, paint)
 
                     FileOutputStream(outFile).use { fos ->
-                        val ok = opaque.compress(Bitmap.CompressFormat.JPEG, 90, fos)
-                        if (!ok) error("头像压缩保存失败")
+                        val ok = opaque.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                        if (!ok) error("头像保存失败")
                     }
                     outFile.absolutePath
                 } catch (ex: Throwable) {

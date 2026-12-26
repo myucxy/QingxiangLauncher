@@ -289,7 +289,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun completeSetup() {
         viewModelScope.launch {
             settingsRepo.setSetupCompleted(true)
-            app.guardCoordinator.refreshStatus(probeRoot = false)
+            app.guardCoordinator.reconcileMaintenanceState()
         }
     }
 
@@ -451,7 +451,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         cardInteractionMode: CardInteractionMode?,
         clockFormatMode: ClockFormatMode? = null,
         homeSectionOrder: HomeSectionOrder? = null,
-        homeScrollDirection: HomeScrollDirection? = null
+        homeScrollDirection: HomeScrollDirection? = null,
+        autoApproveWeChatShortcut: Boolean? = null
     ) {
         viewModelScope.launch {
             settingsRepo.updateUiSettings(
@@ -460,7 +461,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 cardInteractionMode = cardInteractionMode,
                 clockFormatMode = clockFormatMode,
                 homeSectionOrder = homeSectionOrder,
-                homeScrollDirection = homeScrollDirection
+                homeScrollDirection = homeScrollDirection,
+                autoApproveWeChatShortcut = autoApproveWeChatShortcut
+            )
+        }
+    }
+
+    fun toggleAutoApproveWeChatShortcut(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateUiSettings(autoApproveWeChatShortcut = enabled)
+            emitMessage(
+                if (enabled) "已开启：微信「添加到桌面」将自动显示在老人主屏（免审核）"
+                else "已恢复：微信「添加到桌面」需先经子女后台确认再显示"
             )
         }
     }
@@ -545,8 +557,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val results = mutableListOf<String>()
             if (enabled) {
                 if (isRoot) {
-                    app.guardCoordinator.rootController.setMobileDataEnabled(false)
-                        .onSuccess { results.add("已强制关闭移动数据") }
+                    val subIds = app.guardCoordinator.getActiveSubscriptionIds()
+                    app.guardCoordinator.rootController.setMobileDataEnabled(false, subIds)
+                        .onSuccess { results.add("已强制关闭移动数据（无卡预锁，插卡/换卡后自动保持关闭）") }
                         .onFailure { results.add(it.message ?: "Root 关闭移动数据失败") }
                 }
                 if (isDpc) {
@@ -554,7 +567,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         .onSuccess { results.add("已锁定移动网络开关防误开") }
                 }
                 if (!isRoot && !isDpc) {
-                    results.add("未检测到 Root/DPC，请在系统设置中手动关闭移动数据")
+                    results.add("已记住防跑流量开关（无卡或重插卡均保持开启），获取 Root/DPC 后自动强制关闭")
                 }
             } else {
                 val lunarisAntiLostActive =
@@ -847,7 +860,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         cardInteractionMode = payload.cardInteractionMode,
                         clockFormatMode = payload.clockFormatMode,
                         homeSectionOrder = payload.homeSectionOrder,
-                        homeScrollDirection = payload.homeScrollDirection
+                        homeScrollDirection = payload.homeScrollDirection,
+                        autoApproveWeChatShortcut = payload.autoApproveWeChatShortcut
                     )
                     settingsRepo.updateTtsSettings { payload.tts }
                     settingsRepo.updateGuardSettings { g ->

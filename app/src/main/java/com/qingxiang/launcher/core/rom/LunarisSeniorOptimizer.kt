@@ -15,6 +15,8 @@ data class LunarisOptimizationOptions(
     val minimalQuickSettingsTiles: Boolean = true,
     val weChatAndLauncherKeepAlive: Boolean = true,
     val fixChinaCaptivePortal: Boolean = true,
+    /** Localizes LunarisAOSP Recents bottom "Clear all" button to "全部清除" via official FRRO overlay. */
+    val localizeRecentsClearAll: Boolean = true,
     /** Disabled by default: overseas adblock DoT servers may fail Wi-Fi check on Chinese ISPs. */
     val privateDnsAdBlock: Boolean = false,
     val dpcAntiLostLock: Boolean = true,
@@ -41,7 +43,8 @@ data class LunarisSystemBackup(
     val privateDnsMode: String = "opportunistic",
     val privateDnsSpecifier: String = "",
     val silencedPackages: Set<String> = emptySet(),
-    val dpcAntiLostApplied: Boolean = false
+    val dpcAntiLostApplied: Boolean = false,
+    val recentsClearAllLocalizedApplied: Boolean = false
 ) {
     companion object {
         private val json = Json {
@@ -78,6 +81,8 @@ class LunarisSeniorOptimizer(
         private val SAFE_QS_TILES_REGEX = Regex("^[a-zA-Z0-9_,./():-]+$")
         private val SAFE_HTTP_URL_REGEX = Regex("^https?://[a-zA-Z0-9._:/-]+$")
         private val SAFE_DNS_MODES = setOf("off", "opportunistic", "hostname")
+        const val RECENTS_CLEAR_ALL_OVERLAY_NAME = "qingxiang_recents_zh"
+        const val RECENTS_CLEAR_ALL_OVERLAY_ID = "com.android.shell:$RECENTS_CLEAR_ALL_OVERLAY_NAME"
 
         /** Communication & core packages whose notifications must NEVER be silenced. */
         val ESSENTIAL_NOTIFICATION_PACKAGES: Set<String> = setOf(
@@ -182,6 +187,18 @@ class LunarisSeniorOptimizer(
             commands.add("国内备用检测" to "settings put global captive_portal_fallback_url http://connectivitycheck.platform.hicloud.com/generate_204")
         }
 
+        var localizedRecentsOk = false
+        if (options.localizeRecentsClearAll) {
+            commands.add(
+                "生成最近任务汉化叠层" to
+                    "cmd overlay fabricate --target com.android.launcher3 --name $RECENTS_CLEAR_ALL_OVERLAY_NAME com.android.launcher3:string/recents_clear_all_title 0x03 '全部清除'"
+            )
+            commands.add(
+                "启用最近任务汉化叠层" to
+                    "cmd overlay enable $RECENTS_CLEAR_ALL_OVERLAY_ID"
+            )
+        }
+
         if (options.privateDnsAdBlock) {
             val host = privateDnsHost.trim()
             if (!ProtectedPackages.isValidDnsHostname(host)) {
@@ -210,6 +227,9 @@ class LunarisSeniorOptimizer(
             val res = shell.execRoot(cmd)
             if (res.isSuccess) {
                 succeeded++
+                if (label == "启用最近任务汉化叠层") {
+                    localizedRecentsOk = true
+                }
             } else {
                 failedLabels.add(label)
             }
@@ -218,7 +238,8 @@ class LunarisSeniorOptimizer(
         backup = backup.copy(
             appliedAtEpochMs = System.currentTimeMillis(),
             silencedPackages = backup.silencedPackages + newlySilenced,
-            dpcAntiLostApplied = backup.dpcAntiLostApplied || dpcAntiLostApplied
+            dpcAntiLostApplied = backup.dpcAntiLostApplied || dpcAntiLostApplied,
+            recentsClearAllLocalizedApplied = backup.recentsClearAllLocalizedApplied || localizedRecentsOk
         )
 
         val summary = if (failedLabels.isEmpty()) {
@@ -293,6 +314,10 @@ class LunarisSeniorOptimizer(
         }
         if (dnsMode == "hostname" && ProtectedPackages.isValidDnsHostname(backup.privateDnsSpecifier)) {
             commands.add("settings put global private_dns_specifier ${backup.privateDnsSpecifier}")
+        }
+
+        if (backup.recentsClearAllLocalizedApplied) {
+            commands.add("cmd overlay disable $RECENTS_CLEAR_ALL_OVERLAY_ID")
         }
 
         for (pkg in backup.silencedPackages) {
