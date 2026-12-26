@@ -5,10 +5,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 private class FakeShellExecutor(
     private val existingAccessibilityServices: String = "com.other.app/.OtherService",
-    private val failSettingsGet: Boolean = false
+    private val failSettingsGet: Boolean = false,
+    private val pmInstallStdout: String = "Success"
 ) : ShellExecutor {
     val executedCommands = mutableListOf<String>()
 
@@ -16,11 +18,13 @@ private class FakeShellExecutor(
 
     override suspend fun execRoot(command: String, timeoutSeconds: Long): ShellResult {
         executedCommands.add(command)
-        return if (command == "settings get secure enabled_accessibility_services") {
-            if (failSettingsGet) ShellResult(1, "", "permission denied")
-            else ShellResult(0, existingAccessibilityServices, "")
-        } else {
-            ShellResult(0, "ok", "")
+        return when {
+            command == "settings get secure enabled_accessibility_services" -> {
+                if (failSettingsGet) ShellResult(1, "", "permission denied")
+                else ShellResult(0, existingAccessibilityServices, "")
+            }
+            command.contains("pm install") -> ShellResult(0, pmInstallStdout, "")
+            else -> ShellResult(0, "ok", "")
         }
     }
 }
@@ -161,5 +165,43 @@ class RootPolicyControllerTest {
         assertFalse(ProtectedPackages.isValidDnsHostname("localhost"))
         assertFalse(ProtectedPackages.isValidDnsHostname("-bad.example.com"))
         assertFalse(ProtectedPackages.isValidDnsHostname("dns.example.com/path"))
+    }
+
+    @Test
+    fun `installs bundled TTS APK via stdin pipe, configures default synth, and rejects unsafe inputs`() = runTest {
+        val fakeShell = FakeShellExecutor()
+        val controller = RootPolicyController("com.qingxiang.launcher", fakeShell)
+
+        val tempApk = File.createTempFile("sherpa_tts_test_", ".apk").apply {
+            writeBytes(ByteArray(2048) { 0x5A })
+            deleteOnExit()
+        }
+        try {
+            // Valid flow
+            val ok = controller.installApkAndConfigureDefaultTts(tempApk, "com.k2fsa.sherpa.onnx.tts.engine")
+            assertTrue(ok.isSuccess)
+            assertTrue(fakeShell.executedCommands.any { it.contains("pm install -r -S 2048") })
+            assertTrue(fakeShell.executedCommands.contains("settings put secure tts_default_synth com.k2fsa.sherpa.onnx.tts.engine"))
+            assertTrue(fakeShell.executedCommands.contains("dumpsys deviceidle whitelist +com.k2fsa.sherpa.onnx.tts.engine"))
+
+            // Invalid package name rejected before shell
+            fakeShell.executedCommands.clear()
+            assertTrue(controller.installApkAndConfigureDefaultTts(tempApk, "bad; rm -rf /").isFailure)
+            assertTrue(controller.setDefaultTtsEngine("bad pkg").isFailure)
+            // Missing APK file rejected
+            assertTrue(controller.installApkAndConfigureDefaultTts(File(tempApk.parentFile, "nonexistent_tts.apk"), "com.k2fsa.sherpa.onnx.tts.engine").isFailure)
+            assertTrue(fakeShell.executedCommands.isEmpty())
+
+            // Detects pm install stdout Failure or missing Success even when exitCode is 0
+            val failingShell = FakeShellExecutor(pmInstallStdout = "Failure [INSTALL_FAILED_USER_RESTRICTED]")
+            val failingController = RootPolicyController("com.qingxiang.launcher", failingShell)
+            assertTrue(failingController.installApkAndConfigureDefaultTts(tempApk, "com.k2fsa.sherpa.onnx.tts.engine").isFailure)
+
+            val errorShell = FakeShellExecutor(pmInstallStdout = "Error: invalid apk stream")
+            val errorController = RootPolicyController("com.qingxiang.launcher", errorShell)
+            assertTrue(errorController.installApkAndConfigureDefaultTts(tempApk, "com.k2fsa.sherpa.onnx.tts.engine").isFailure)
+        } finally {
+            tempApk.delete()
+        }
     }
 }

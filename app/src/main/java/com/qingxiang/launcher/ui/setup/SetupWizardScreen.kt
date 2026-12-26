@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -34,14 +35,26 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.qingxiang.launcher.core.guard.GuardStatusSnapshot
 import com.qingxiang.launcher.core.rom.RomHelper
+import com.qingxiang.launcher.core.tts.BundledTtsAction
+import com.qingxiang.launcher.core.tts.BundledTtsPolicy
+import com.qingxiang.launcher.core.tts.BundledTtsStatus
+import com.qingxiang.launcher.core.tts.BundledTtsWorkState
+import com.qingxiang.launcher.core.tts.TtsEngineStatus
 import com.qingxiang.launcher.data.prefs.PinSecurityHelper
 
 @Composable
 fun SetupWizardScreen(
     guardStatus: GuardStatusSnapshot,
+    ttsEngineStatus: TtsEngineStatus,
+    bundledTtsStatus: BundledTtsStatus,
+    bundledTtsWorkState: BundledTtsWorkState,
     onSavePinAndRecovery: (pin: String, recoveryCode: String) -> Unit,
     onQuickAddContact: (displayName: String, wechatId: String, wechatName: String, phone: String) -> Unit,
     onRequestPhonePermissions: () -> Unit,
+    onExtractAndInstallBundledTts: (forceReextract: Boolean, preferRoot: Boolean) -> Unit,
+    onInstallPreparedTtsApk: (preferRoot: Boolean) -> Unit,
+    onOpenUnknownSourcesForTts: () -> Unit,
+    onReinitializeTtsAndTest: () -> Unit,
     onCompleteSetup: () -> Unit
 ) {
     val context = LocalContext.current
@@ -271,6 +284,103 @@ fun SetupWizardScreen(
                                     if (guardStatus.isDefaultHome) "4. 默认主屏幕（已设为清享桌面）"
                                     else "4. 将清享桌面设为默认主屏幕"
                                 )
+                            }
+
+                            if (bundledTtsStatus.hasBundledAsset || ttsEngineStatus != TtsEngineStatus.READY) {
+                                val ttsBusy = bundledTtsWorkState is BundledTtsWorkState.Extracting ||
+                                    bundledTtsWorkState is BundledTtsWorkState.Installing
+                                val sizeLabel = BundledTtsPolicy.formatMegabytes(bundledTtsStatus.bundledSizeBytes)
+                                val ttsBtnText = when (bundledTtsStatus.recommendedAction) {
+                                    BundledTtsAction.ALL_READY -> "5. 离线中文语音（已就绪，点此试听）"
+                                    BundledTtsAction.NEED_SET_DEFAULT -> "5. 去系统设置将首选语音切为 Sherpa-ONNX"
+                                    BundledTtsAction.READY_TO_INSTALL_EXTRACTED -> "5. 离线中文语音（已释放，立即安装）"
+                                    BundledTtsAction.NEED_EXTRACT_AND_INSTALL -> "5. 一键释放并安装内置离线中文语音（$sizeLabel）"
+                                    BundledTtsAction.STANDARD_EDITION_SYSTEM_OK -> "5. 中文语音引擎（已就绪）"
+                                    BundledTtsAction.STANDARD_EDITION_MISSING_TTS -> "5. 去系统设置配置中文语音引擎（可选）"
+                                }
+                                OutlinedButton(
+                                    enabled = !ttsBusy,
+                                    onClick = {
+                                        when (bundledTtsStatus.recommendedAction) {
+                                            BundledTtsAction.ALL_READY -> onReinitializeTtsAndTest()
+                                            BundledTtsAction.NEED_SET_DEFAULT,
+                                            BundledTtsAction.STANDARD_EDITION_MISSING_TTS ->
+                                                RomHelper.openTtsSettings(context)
+                                            BundledTtsAction.READY_TO_INSTALL_EXTRACTED,
+                                            BundledTtsAction.NEED_EXTRACT_AND_INSTALL ->
+                                                onExtractAndInstallBundledTts(false, true)
+                                            BundledTtsAction.STANDARD_EDITION_SYSTEM_OK ->
+                                                onReinitializeTtsAndTest()
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(ttsBtnText)
+                                }
+
+                                when (val ws = bundledTtsWorkState) {
+                                    is BundledTtsWorkState.Extracting -> {
+                                        LinearProgressIndicator(
+                                            progress = { (ws.percent / 100f).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        Text(
+                                            ws.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    is BundledTtsWorkState.Installing -> {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        Text(
+                                            ws.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    is BundledTtsWorkState.NeedUnknownSourcesPermission -> {
+                                        Text(
+                                            "需先授予「允许安装来自此来源的应用」权限，授权返回后点立即安装。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = onOpenUnknownSourcesForTts,
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text("去授权") }
+                                            Button(
+                                                onClick = { onInstallPreparedTtsApk(false) },
+                                                modifier = Modifier.weight(1f)
+                                            ) { Text("立即安装") }
+                                        }
+                                    }
+                                    is BundledTtsWorkState.GuidedNonRootStep -> {
+                                        Text(
+                                            ws.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    is BundledTtsWorkState.Completed -> {
+                                        Text(
+                                            ws.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    is BundledTtsWorkState.Error -> {
+                                        Text(
+                                            ws.reason,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                    BundledTtsWorkState.Idle -> Unit
+                                }
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             Row(

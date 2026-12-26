@@ -15,6 +15,7 @@ import com.qingxiang.launcher.core.guard.MaintenanceRelockWorker
 import com.qingxiang.launcher.core.guard.dpc.DpcPolicyController
 import com.qingxiang.launcher.core.guard.root.RootPolicyController
 import com.qingxiang.launcher.core.rom.LunarisSeniorOptimizer
+import com.qingxiang.launcher.core.tts.BundledTtsManager
 import com.qingxiang.launcher.core.tts.TtsManager
 import com.qingxiang.launcher.core.update.ManualUpdateManager
 import com.qingxiang.launcher.core.wechat.WeChatDirectIntentHelper
@@ -41,6 +42,8 @@ class QingxiangApp : Application() {
     lateinit var installedAppScanner: InstalledAppScanner
         private set
     lateinit var ttsManager: TtsManager
+        private set
+    lateinit var bundledTtsManager: BundledTtsManager
         private set
     lateinit var phoneDialer: PhoneDialer
         private set
@@ -80,6 +83,7 @@ class QingxiangApp : Application() {
             dpcController = DpcPolicyController(this),
             rootController = RootPolicyController(packageName)
         )
+        bundledTtsManager = BundledTtsManager(this, guardCoordinator.rootController)
         lunarisSeniorOptimizer = LunarisSeniorOptimizer(packageName)
         manualUpdateManager = ManualUpdateManager(this)
         weChatDirectIntentHelper = WeChatDirectIntentHelper(this)

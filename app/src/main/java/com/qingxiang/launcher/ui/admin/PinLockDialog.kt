@@ -76,7 +76,7 @@ fun PinLockDialog(
                             errorText = null
                         }
                     ) {
-                        Text("忘记密码？使用备用恢复口令重置")
+                        Text("忘记密码？用恢复口令重置")
                     }
                 } else {
                     OutlinedTextField(

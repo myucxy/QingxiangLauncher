@@ -8,6 +8,7 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
+import com.qingxiang.launcher.BuildConfig
 import com.qingxiang.launcher.QingxiangApp
 import com.qingxiang.launcher.core.accessibility.QingxiangAccessibilityService
 import com.qingxiang.launcher.core.accessibility.WeChatCallUiState
@@ -16,8 +17,12 @@ import com.qingxiang.launcher.core.guard.rules.GuardRuleEngine
 import com.qingxiang.launcher.core.rom.LunarisOptimizationOptions
 import com.qingxiang.launcher.core.rom.LunarisSystemBackup
 import com.qingxiang.launcher.core.rom.RomHelper
+import com.qingxiang.launcher.core.tts.BundledTtsPolicy
+import com.qingxiang.launcher.core.tts.BundledTtsStatus
+import com.qingxiang.launcher.core.tts.BundledTtsWorkState
 import com.qingxiang.launcher.core.tts.NightDndPolicy
 import com.qingxiang.launcher.core.tts.TtsEngineStatus
+import com.qingxiang.launcher.core.tts.TtsInstallerLaunchResult
 import com.qingxiang.launcher.core.tts.TtsManager
 import com.qingxiang.launcher.core.update.InstallLaunchResult
 import com.qingxiang.launcher.core.update.ManualUpdateUiState
@@ -40,6 +45,7 @@ import com.qingxiang.launcher.data.prefs.TtsSettings
 import com.qingxiang.launcher.data.repo.BackupCodec
 import com.qingxiang.launcher.data.repo.InstalledAppInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +59,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Calendar
@@ -81,6 +89,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val guardStatus: StateFlow<GuardStatusSnapshot> = app.guardCoordinator.status
     val ttsEngineStatus: StateFlow<TtsEngineStatus> = app.ttsManager.engineStatus
+    val bundledTtsStatus: StateFlow<BundledTtsStatus> = app.bundledTtsManager.status
+    val bundledTtsWorkState: StateFlow<BundledTtsWorkState> = app.bundledTtsManager.workState
     val weChatCallState: StateFlow<WeChatCallUiState> = QingxiangAccessibilityService.weChatCallState
 
     private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
@@ -101,6 +111,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
+
+    private val ttsActionMutex = Mutex()
+    private val ttsRefreshMutex = Mutex()
+    private var hasInitialTtsStatusRefresh = false
 
     init {
         // Reactive maintenance countdown: sleeps completely (0% CPU) when maintenance mode is inactive
@@ -142,6 +156,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (loaded.isNotEmpty()) {
                     _appIcons.value = _appIcons.value + loaded
+                }
+            }
+        }
+
+        // Keep bundled offline TTS status synchronized with live system TTS engine readiness
+        viewModelScope.launch {
+            ttsEngineStatus.collect { engineStatus ->
+                ttsRefreshMutex.withLock {
+                    app.bundledTtsManager.refreshStatus(
+                        systemTtsReady = engineStatus == TtsEngineStatus.READY,
+                        fallbackDefaultEngine = app.ttsManager.getDefaultEnginePackage()
+                    )
+                    if (engineStatus != TtsEngineStatus.INITIALIZING) {
+                        hasInitialTtsStatusRefresh = true
+                    }
                 }
             }
         }
@@ -194,6 +223,258 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun testTts(sampleText: String) {
         val rate = settings.value?.tts?.speechRate ?: 0.9f
         app.ttsManager.speakImmediate(sampleText, rate)
+    }
+
+    fun refreshBundledTtsStatus() {
+        viewModelScope.launch {
+            ttsRefreshMutex.withLock {
+                val prev = bundledTtsStatus.value
+                val engineState = ttsEngineStatus.value
+                val next = app.bundledTtsManager.refreshStatus(
+                    systemTtsReady = engineState == TtsEngineStatus.READY,
+                    fallbackDefaultEngine = app.ttsManager.getDefaultEnginePackage()
+                )
+                val wasInitialized = hasInitialTtsStatusRefresh
+                hasInitialTtsStatusRefresh = true
+
+                // Only auto-reinit after initial boot when user returns from installing/switching engine,
+                // never interrupting an active cold-start ONNX initialization.
+                val justBecameDefault = wasInitialized &&
+                    engineState != TtsEngineStatus.INITIALIZING &&
+                    next.isEngineInstalled &&
+                    next.isDefaultSystemEngine &&
+                    (!prev.isDefaultSystemEngine || engineState != TtsEngineStatus.READY)
+                if (justBecameDefault) {
+                    val ok = app.ttsManager.reinitializeAndAwaitReady()
+                    app.bundledTtsManager.refreshStatus(
+                        systemTtsReady = ok,
+                        fallbackDefaultEngine = app.ttsManager.getDefaultEnginePackage()
+                    )
+                }
+            }
+        }
+    }
+
+    fun extractAndInstallBundledTts(forceReextract: Boolean = false, preferRoot: Boolean = true) {
+        viewModelScope.launch {
+            if (!ttsActionMutex.tryLock()) return@launch
+            try {
+                val apkResult = app.bundledTtsManager.extractBundledApk(forceReextract = forceReextract)
+                val apkFile = apkResult.getOrElse { ex ->
+                    emitMessage(ex.message ?: "释放离线语音包失败")
+                    refreshBundledTtsStatusLocked()
+                    return@launch
+                }
+                installPreparedTtsApkLocked(
+                    apkFile = apkFile,
+                    targetPackage = BuildConfig.BUNDLED_TTS_PACKAGE,
+                    preferRoot = preferRoot
+                )
+            } finally {
+                ttsActionMutex.unlock()
+            }
+        }
+    }
+
+    fun importAndInstallLocalTtsApk(uri: Uri) {
+        viewModelScope.launch {
+            if (!ttsActionMutex.tryLock()) return@launch
+            try {
+                val imported = app.bundledTtsManager.importLocalTtsApk(uri)
+                val (apkFile, pkgName) = imported.getOrElse { ex ->
+                    emitMessage(ex.message ?: "导入本地离线语音包失败")
+                    refreshBundledTtsStatusLocked()
+                    return@launch
+                }
+                installPreparedTtsApkLocked(
+                    apkFile = apkFile,
+                    targetPackage = pkgName,
+                    preferRoot = true
+                )
+            } finally {
+                ttsActionMutex.unlock()
+            }
+        }
+    }
+
+    /** Installs an already-extracted or locally-imported TTS APK (works on both Standard & With-TTS editions). */
+    fun installPreparedBundledOrImportedTts(preferRoot: Boolean = false) {
+        viewModelScope.launch {
+            if (!ttsActionMutex.tryLock()) return@launch
+            try {
+                val prepared = app.bundledTtsManager.getExtractedOrImportedApkFile()
+                if (prepared == null) {
+                    if (BuildConfig.HAS_BUNDLED_TTS) {
+                        val extracted = app.bundledTtsManager.extractBundledApk(forceReextract = false)
+                        val apkFile = extracted.getOrElse { ex ->
+                            emitMessage(ex.message ?: "释放离线语音包失败")
+                            refreshBundledTtsStatusLocked()
+                            return@launch
+                        }
+                        installPreparedTtsApkLocked(apkFile, BuildConfig.BUNDLED_TTS_PACKAGE, preferRoot)
+                    } else {
+                        emitMessage("暂存安装包已清理，请重新选择本地离线语音 APK")
+                    }
+                    return@launch
+                }
+                val pkgName = app.bundledTtsManager.resolvePackageNameFromApk(prepared)
+                    ?: BuildConfig.BUNDLED_TTS_PACKAGE
+                installPreparedTtsApkLocked(prepared, pkgName, preferRoot)
+            } finally {
+                ttsActionMutex.unlock()
+            }
+        }
+    }
+
+    private suspend fun refreshBundledTtsStatusLocked() {
+        ttsRefreshMutex.withLock {
+            app.bundledTtsManager.refreshStatus(
+                systemTtsReady = ttsEngineStatus.value == TtsEngineStatus.READY,
+                fallbackDefaultEngine = app.ttsManager.getDefaultEnginePackage()
+            )
+        }
+    }
+
+    private suspend fun installPreparedTtsApkLocked(
+        apkFile: File,
+        targetPackage: String,
+        preferRoot: Boolean
+    ) {
+        val status = app.guardCoordinator.refreshStatus(probeRoot = preferRoot)
+        val useRoot = preferRoot && status.isRootAvailable
+
+        if (useRoot) {
+            // Even with Root, active DPC DISALLOW_INSTALL_APPS blocks `pm install`; open a brief window then relock.
+            val openedTempMaint = status.isDeviceOwner && !status.isInMaintenance
+            if (openedTempMaint) {
+                app.guardCoordinator.enterMaintenanceMode(3)
+            }
+            try {
+                val installRes = app.bundledTtsManager.installViaRootAndSetDefault(apkFile, targetPackage)
+                installRes.onSuccess { msg ->
+                    val ready = app.ttsManager.reinitializeAndAwaitReady(5_000L)
+                    refreshBundledTtsStatusLocked()
+                    emitMessage(msg)
+                    if (ready) {
+                        val rate = settings.value?.tts?.speechRate ?: 0.9f
+                        app.ttsManager.speakImmediate("离线中文语音引擎安装成功，现在可以正常播报时间与来电。", rate)
+                    }
+                }.onFailure { ex ->
+                    refreshBundledTtsStatusLocked()
+                    emitMessage(ex.message ?: "Root 安装离线语音失败")
+                }
+            } finally {
+                if (openedTempMaint) {
+                    withContext(NonCancellable) {
+                        app.guardCoordinator.exitMaintenanceModeAndRelock()
+                    }
+                }
+            }
+            return
+        }
+
+        // Non-Root guided flow: ALWAYS open brief 3-min maintenance window when Accessibility Guard or DPC is active,
+        // BEFORE checking/opening Unknown Sources or PackageInstaller — otherwise GuardRuleEngine ("安装未知应用")
+        // or DPC DISALLOW_INSTALL_UNKNOWN_SOURCES would block or grey out the permission screen!
+        var openedTempMaint = false
+        if (!status.isInMaintenance && (status.accessibilityEnabled || status.isDeviceOwner)) {
+            app.guardCoordinator.enterMaintenanceMode(3)
+            openedTempMaint = true
+        }
+        when (val launch = app.bundledTtsManager.launchSystemInstallerForNonRoot(apkFile, openedTempMaint)) {
+            TtsInstallerLaunchResult.Launched -> {
+                emitMessage(
+                    if (openedTempMaint) "已自动开启 3 分钟维护放行并调起安装，装完请切默认语音引擎"
+                    else "已调起系统安装器，请点「安装」，装完返回后设默认语音引擎"
+                )
+            }
+            TtsInstallerLaunchResult.NeedUnknownSourcesPermission -> {
+                emitMessage(
+                    if (openedTempMaint) "已临时放行 3 分钟，请打开“允许来自此来源的应用”后返回点「立即安装」"
+                    else "请先打开“允许来自此来源的应用”，返回后再点「立即安装」"
+                )
+            }
+            is TtsInstallerLaunchResult.Failed -> {
+                if (openedTempMaint) {
+                    withContext(NonCancellable) {
+                        app.guardCoordinator.exitMaintenanceModeAndRelock()
+                    }
+                }
+                emitMessage(launch.reason)
+            }
+        }
+        refreshBundledTtsStatusLocked()
+    }
+
+    fun setBundledTtsAsDefaultWithRoot() {
+        viewModelScope.launch {
+            if (!ttsActionMutex.tryLock()) return@launch
+            try {
+                val pkg = BuildConfig.BUNDLED_TTS_PACKAGE
+                app.bundledTtsManager.setDefaultEngineViaRoot(pkg)
+                    .onSuccess { msg ->
+                        val ready = app.ttsManager.reinitializeAndAwaitReady(4_500L)
+                        refreshBundledTtsStatusLocked()
+                        emitMessage(msg)
+                        if (ready) {
+                            val rate = settings.value?.tts?.speechRate ?: 0.9f
+                            app.ttsManager.speakImmediate("离线中文语音引擎已设为默认，播报正常。", rate)
+                        }
+                    }
+                    .onFailure { ex ->
+                        emitMessage(ex.message ?: "设置默认语音引擎失败")
+                    }
+            } finally {
+                ttsActionMutex.unlock()
+            }
+        }
+    }
+
+    fun reinitializeTtsAndTest() {
+        viewModelScope.launch {
+            val ready = app.ttsManager.reinitializeAndAwaitReady(4_500L)
+            refreshBundledTtsStatusLocked()
+            if (ready) {
+                val rate = settings.value?.tts?.speechRate ?: 0.9f
+                app.ttsManager.speakImmediate("您好，清享桌面离线中文语音播报正常，大儿子打来微信视频了。", rate)
+                emitMessage("语音引擎重载成功，正在试听播报")
+            } else {
+                emitMessage("尚未检测到可用中文语音引擎，请确认系统首选引擎已切换为 Sherpa-ONNX")
+            }
+        }
+    }
+
+    fun openUnknownSourcesForTts() {
+        viewModelScope.launch {
+            val status = app.guardCoordinator.refreshStatus(probeRoot = false)
+            if (!status.isInMaintenance && (status.accessibilityEnabled || status.isDeviceOwner)) {
+                app.guardCoordinator.enterMaintenanceMode(3)
+                emitMessage("已开启 3 分钟维护放行，防止拦截授权页面，请允许安装后返回")
+            }
+            app.bundledTtsManager.openUnknownSourcesSettings()
+        }
+    }
+
+    fun clearBundledTtsCache() {
+        viewModelScope.launch {
+            if (!ttsActionMutex.tryLock()) return@launch
+            try {
+                val freed = app.bundledTtsManager.clearExtractedCache()
+                app.bundledTtsManager.resetWorkState()
+                refreshBundledTtsStatusLocked()
+                if (freed > 0L) {
+                    emitMessage("已清理释放缓存，释放空间 ${BundledTtsPolicy.formatMegabytes(freed)}")
+                } else {
+                    emitMessage("目录中暂无可清理的语音包缓存")
+                }
+            } finally {
+                ttsActionMutex.unlock()
+            }
+        }
+    }
+
+    fun resetBundledTtsWorkState() {
+        app.bundledTtsManager.resetWorkState()
     }
 
     /**

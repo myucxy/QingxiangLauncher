@@ -2,6 +2,7 @@
 <paths>
     <files-path name="avatars" path="avatars/" />
     <files-path name="backups" path="backups/" />
+    <files-path name="tts_bundle" path="tts_bundle/" />
     <cache-path name="camera_cache" path="camera/" />
     <cache-path name="updates_cache" path="updates/" />
 </paths>

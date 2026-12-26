@@ -68,6 +68,8 @@ class MainActivity : ComponentActivity() {
             val blockLogs by viewModel.blockLogs.collectAsStateWithLifecycle()
             val guardStatus by viewModel.guardStatus.collectAsStateWithLifecycle()
             val ttsEngineStatus by viewModel.ttsEngineStatus.collectAsStateWithLifecycle()
+            val bundledTtsStatus by viewModel.bundledTtsStatus.collectAsStateWithLifecycle()
+            val bundledTtsWorkState by viewModel.bundledTtsWorkState.collectAsStateWithLifecycle()
             val weChatCallState by viewModel.weChatCallState.collectAsStateWithLifecycle()
             val maintenanceRemainingSec by viewModel.maintenanceRemainingSec.collectAsStateWithLifecycle()
             val manualUpdateState by viewModel.manualUpdateState.collectAsStateWithLifecycle()
@@ -125,10 +127,19 @@ class MainActivity : ComponentActivity() {
                 Scaffold(
                     contentWindowInsets = WindowInsets(0),
                     snackbarHost = {
-                        SnackbarHost(
-                            hostState = snackbarHostState,
-                            modifier = Modifier.navigationBarsPadding()
-                        )
+                        if (currentScreen == AppScreen.ADMIN || showPinDialog) {
+                            AdminCompactTheme(themeMode = settings.themeMode) {
+                                SnackbarHost(
+                                    hostState = snackbarHostState,
+                                    modifier = Modifier.navigationBarsPadding()
+                                )
+                            }
+                        } else {
+                            SnackbarHost(
+                                hostState = snackbarHostState,
+                                modifier = Modifier.navigationBarsPadding()
+                            )
+                        }
                     }
                 ) { padding ->
                     Box(
@@ -139,9 +150,16 @@ class MainActivity : ComponentActivity() {
                         if (!settings.isSetupCompleted) {
                             SetupWizardScreen(
                                 guardStatus = guardStatus,
+                                ttsEngineStatus = ttsEngineStatus,
+                                bundledTtsStatus = bundledTtsStatus,
+                                bundledTtsWorkState = bundledTtsWorkState,
                                 onSavePinAndRecovery = viewModel::savePinAndRecovery,
                                 onQuickAddContact = viewModel::quickAddContact,
                                 onRequestPhonePermissions = requestRuntimePermissions,
+                                onExtractAndInstallBundledTts = viewModel::extractAndInstallBundledTts,
+                                onInstallPreparedTtsApk = viewModel::installPreparedBundledOrImportedTts,
+                                onOpenUnknownSourcesForTts = viewModel::openUnknownSourcesForTts,
+                                onReinitializeTtsAndTest = viewModel::reinitializeTtsAndTest,
                                 onCompleteSetup = viewModel::completeSetup
                             )
                         } else {
@@ -187,6 +205,8 @@ class MainActivity : ComponentActivity() {
                                         guardStatus = guardStatus,
                                         maintenanceRemainingSec = maintenanceRemainingSec,
                                         ttsEngineStatus = ttsEngineStatus,
+                                        bundledTtsStatus = bundledTtsStatus,
+                                        bundledTtsWorkState = bundledTtsWorkState,
                                         manualUpdateState = manualUpdateState,
                                         installedCertFingerprint = viewModel.installedCertFingerprint,
                                         onCreateCameraUri = viewModel::createCameraCaptureUri,
@@ -194,6 +214,7 @@ class MainActivity : ComponentActivity() {
                                         onBackToHome = { currentScreen = AppScreen.HOME },
                                         onRefreshInstalledApps = viewModel::refreshInstalledApps,
                                         onRefreshGuardStatus = viewModel::refreshGuardStatus,
+                                        onRefreshBundledTtsStatus = viewModel::refreshBundledTtsStatus,
                                         onSaveContact = viewModel::saveContact,
                                         onApprovePendingContact = viewModel::approvePendingContact,
                                         onToggleAutoApproveWeChatShortcut = viewModel::toggleAutoApproveWeChatShortcut,
@@ -204,6 +225,14 @@ class MainActivity : ComponentActivity() {
                                         onUpdateUiSettings = viewModel::updateUiSettings,
                                         onUpdateTtsSettings = viewModel::updateTtsSettings,
                                         onTestTts = viewModel::testTts,
+                                        onExtractAndInstallBundledTts = viewModel::extractAndInstallBundledTts,
+                                        onImportLocalTtsApk = viewModel::importAndInstallLocalTtsApk,
+                                        onInstallPreparedTtsApk = viewModel::installPreparedBundledOrImportedTts,
+                                        onSetBundledTtsDefaultWithRoot = viewModel::setBundledTtsAsDefaultWithRoot,
+                                        onReinitializeTtsAndTest = viewModel::reinitializeTtsAndTest,
+                                        onOpenUnknownSourcesForTts = viewModel::openUnknownSourcesForTts,
+                                        onClearBundledTtsCache = viewModel::clearBundledTtsCache,
+                                        onResetBundledTtsWorkState = viewModel::resetBundledTtsWorkState,
                                         onToggleAccessibilityGuard = viewModel::toggleAccessibilityGuard,
                                         onEnterMaintenance = viewModel::enterMaintenanceMode,
                                         onExitMaintenance = viewModel::exitMaintenanceMode,
@@ -290,5 +319,6 @@ class MainActivity : ComponentActivity() {
             showPinDialogState.value = false
         }
         viewModel.refreshGuardStatus(probeRoot = false)
+        viewModel.refreshBundledTtsStatus()
     }
 }

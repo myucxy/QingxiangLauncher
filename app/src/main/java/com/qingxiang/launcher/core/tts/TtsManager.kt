@@ -26,6 +26,7 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 enum class TtsEngineStatus(val label: String) {
     INITIALIZING("语音引擎初始化中"),
@@ -57,46 +58,76 @@ class TtsManager(private val context: Context) {
         initializeEngine()
     }
 
+    fun getDefaultEnginePackage(): String {
+        return runCatching { tts?.defaultEngine.orEmpty().trim() }.getOrDefault("")
+    }
+
     @Synchronized
-    fun initializeEngine() {
-        if (tts != null) return
-        readySignal = CompletableDeferred()
+    fun reinitializeEngine(): CompletableDeferred<Boolean> {
+        stopAll()
+        val oldSignal = readySignal
+        if (!oldSignal.isCompleted) {
+            oldSignal.complete(false)
+        }
+        val oldTts = tts
+        tts = null
+        runCatching { oldTts?.shutdown() }
+        return initializeEngine()
+    }
+
+    suspend fun reinitializeAndAwaitReady(timeoutMs: Long = 4_500L): Boolean {
+        val signal = reinitializeEngine()
+        return withTimeoutOrNull(timeoutMs) { signal.await() } == true
+    }
+
+    @Synchronized
+    fun initializeEngine(): CompletableDeferred<Boolean> {
+        if (tts != null) return readySignal
+        val localSignal = CompletableDeferred<Boolean>()
+        readySignal = localSignal
         _engineStatus.value = TtsEngineStatus.INITIALIZING
 
-        var created: TextToSpeech? = null
-        created = TextToSpeech(context.applicationContext) { status ->
-            val engine = created ?: tts
-            if (status == TextToSpeech.SUCCESS && engine != null) {
-                val langResult = engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
-                val ok = if (langResult == TextToSpeech.LANG_MISSING_DATA ||
-                    langResult == TextToSpeech.LANG_NOT_SUPPORTED
-                ) {
-                    val fallback = engine.setLanguage(Locale.CHINA)
-                    fallback != TextToSpeech.LANG_MISSING_DATA &&
-                        fallback != TextToSpeech.LANG_NOT_SUPPORTED
-                } else {
-                    true
+        val createdRef = AtomicReference<TextToSpeech?>(null)
+        val created = TextToSpeech(context.applicationContext) { status ->
+            val engine = createdRef.get()
+            synchronized(this@TtsManager) {
+                // Ignore stale callbacks from an older shutdown engine instance
+                if (engine == null || tts !== engine) {
+                    localSignal.complete(false)
+                    return@TextToSpeech
                 }
+                if (status == TextToSpeech.SUCCESS) {
+                    val langResult = engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
+                    val ok = if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                        langResult == TextToSpeech.LANG_NOT_SUPPORTED
+                    ) {
+                        val fallback = engine.setLanguage(Locale.CHINA)
+                        fallback != TextToSpeech.LANG_MISSING_DATA &&
+                            fallback != TextToSpeech.LANG_NOT_SUPPORTED
+                    } else {
+                        true
+                    }
 
-                if (ok) {
-                    configureListener(engine)
-                    _engineStatus.value = TtsEngineStatus.READY
-                    readySignal.complete(true)
+                    if (ok) {
+                        configureListener(engine)
+                        _engineStatus.value = TtsEngineStatus.READY
+                        localSignal.complete(true)
+                    } else {
+                        _engineStatus.value = TtsEngineStatus.CHINESE_MISSING
+                        localSignal.complete(false)
+                    }
                 } else {
-                    _engineStatus.value = TtsEngineStatus.CHINESE_MISSING
-                    readySignal.complete(false)
-                }
-            } else {
-                // Reset tts = null so subsequent calls can retry initialization
-                synchronized(this) {
-                    runCatching { engine?.shutdown() }
+                    // Reset tts = null so subsequent calls can retry initialization
+                    runCatching { engine.shutdown() }
                     tts = null
+                    _engineStatus.value = TtsEngineStatus.UNAVAILABLE
+                    localSignal.complete(false)
                 }
-                _engineStatus.value = TtsEngineStatus.UNAVAILABLE
-                readySignal.complete(false)
             }
         }
+        createdRef.set(created)
         tts = created
+        return localSignal
     }
 
     private fun configureListener(engine: TextToSpeech) {

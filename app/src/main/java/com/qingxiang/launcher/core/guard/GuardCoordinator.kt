@@ -322,6 +322,7 @@ class GuardCoordinator(
 
         val cellularActive = runCatching {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            @Suppress("DEPRECATION")
             cm?.allNetworks?.any { net ->
                 val caps = cm.getNetworkCapabilities(net)
                 caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true &&

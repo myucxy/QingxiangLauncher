@@ -97,9 +97,18 @@ class ManualUpdateManager(private val context: Context) {
             val dto = json.decodeFromString<GitHubReleaseDto>(rawJson)
             require(dto.tagName.isNotBlank()) { "仓库暂未发布正式 Release 版本" }
 
-            val apkAsset = dto.assets.firstOrNull {
+            val signedApks = dto.assets.filter {
                 it.name.endsWith(".apk", ignoreCase = true) && !it.name.contains("unsigned", ignoreCase = true)
-            } ?: dto.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
+            }
+            val apkAsset = (if (BuildConfig.HAS_BUNDLED_TTS) {
+                signedApks.firstOrNull { it.name.contains("with-tts", ignoreCase = true) }
+                    ?: signedApks.firstOrNull()
+            } else {
+                signedApks.firstOrNull {
+                    it.name.contains("standard", ignoreCase = true) ||
+                        !it.name.contains("with-tts", ignoreCase = true)
+                } ?: signedApks.firstOrNull()
+            }) ?: dto.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
                 ?: error("该 Release 中未找到可安装的 APK 文件")
 
             require(UpdateSecurityPolicy.isAllowedUpdateUrl(apkAsset.browserDownloadUrl)) {
@@ -385,6 +394,7 @@ class ManualUpdateManager(private val context: Context) {
     }
 
     companion object {
-        private const val MAX_APK_SIZE_BYTES = 150L * 1024L * 1024L
+        // Supports both 3.7MB standard edition and ~149MB bundled offline-TTS edition with generous headroom
+        private const val MAX_APK_SIZE_BYTES = 260L * 1024L * 1024L
     }
 }

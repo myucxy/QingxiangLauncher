@@ -2,6 +2,7 @@ package com.qingxiang.launcher.core.guard.root
 
 import com.qingxiang.launcher.core.accessibility.QingxiangAccessibilityService
 import com.qingxiang.launcher.core.call.WeChatCallNotificationListener
+import java.io.File
 
 /**
  * Root-level privilege operations (Magisk / KernelSU / su).
@@ -199,6 +200,61 @@ class RootPolicyController(
             )
         } else {
             Result.failure(IllegalStateException("移动数据控制失败: ${failures.joinToString("; ")}"))
+        }
+    }
+
+    /**
+     * Installs an offline TTS APK via Root stdin streaming (`cat ... | pm install -r -S <size>`)
+     * so SELinux enforcing ROMs never reject app-private file paths, then configures it as the
+     * system default TTS engine and whitelists background audio playback.
+     */
+    suspend fun installApkAndConfigureDefaultTts(
+        apkFile: File,
+        targetPackage: String
+    ): Result<String> {
+        if (!ProtectedPackages.isValidPackageName(targetPackage)) {
+            return Result.failure(IllegalArgumentException("非法语音引擎包名: $targetPackage"))
+        }
+        val path = apkFile.absolutePath
+        if (!apkFile.exists() || !apkFile.isFile || apkFile.length() <= 0L) {
+            return Result.failure(IllegalArgumentException("离线语音安装包不存在或已损坏"))
+        }
+        if (path.any { it == '\'' || it == '"' || it == ';' || it == '`' || it == '$' || it == '\n' || it == '\r' }) {
+            return Result.failure(IllegalArgumentException("安装包路径包含非法字符"))
+        }
+
+        val size = apkFile.length()
+        val installRes = shell.execRoot(
+            "cat '$path' | pm install -r -S $size",
+            timeoutSeconds = 90L
+        )
+        val succeeded = installRes.isSuccess &&
+            installRes.stdout.contains("Success", ignoreCase = true) &&
+            !installRes.stdout.contains("Failure", ignoreCase = true)
+        if (!succeeded) {
+            return Result.failure(
+                IllegalStateException(
+                    "Root 安装失败: ${installRes.stderr.ifBlank { installRes.stdout.ifBlank { "code=${installRes.exitCode}" } }}"
+                )
+            )
+        }
+        return setDefaultTtsEngine(targetPackage).map {
+            "离线中文语音包已静默安装并自动设为系统默认引擎！"
+        }
+    }
+
+    suspend fun setDefaultTtsEngine(targetPackage: String): Result<String> {
+        if (!ProtectedPackages.isValidPackageName(targetPackage)) {
+            return Result.failure(IllegalArgumentException("非法语音引擎包名: $targetPackage"))
+        }
+        val rDefault = shell.execRoot("settings put secure tts_default_synth $targetPackage")
+        shell.execRoot("dumpsys deviceidle whitelist +$targetPackage")
+        shell.execRoot("cmd appops set $targetPackage RUN_ANY_IN_BACKGROUND allow")
+        shell.execRoot("cmd appops set $targetPackage PLAY_AUDIO allow")
+        return if (rDefault.isSuccess) {
+            Result.success("已自动将 $targetPackage 设为默认语音引擎并加入防休眠白名单")
+        } else {
+            Result.failure(IllegalStateException("设置默认语音引擎失败: ${rDefault.stderr}"))
         }
     }
 

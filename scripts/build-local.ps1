@@ -1,8 +1,10 @@
 ﻿# 本地一键编译与测试脚本（使用 E:\Android\Sdk 与 OpenJDK 17）
 # 若项目路径包含中文字符，自动通过临时虚拟盘符（ASCII 路径）执行以避免 Windows JDK 17 Class-Path 编码缺陷
 param(
-    [ValidateSet("verify", "debug", "release")]
-    [string]$Mode = "verify"
+    [ValidateSet("verify", "debug", "release", "releaseAll")]
+    [string]$Mode = "verify",
+    [ValidateSet("standard", "withTts")]
+    [string]$Edition = "standard"
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,6 +24,8 @@ $gradleBin = if (Test-Path "E:\Android\gradle\gradle-8.7\bin\gradle.bat") {
     ".\gradlew.bat"
 }
 
+$flavorCap = if ($Edition -eq "withTts") { "WithTts" } else { "Standard" }
+
 $mappedDrive = $null
 if ($root -match '[^\x00-\x7F]') {
     foreach ($letter in @('Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z')) {
@@ -38,13 +42,16 @@ try {
     Set-Location $workDir
     switch ($Mode) {
         "verify" {
-            & $gradleBin testDebugUnitTest lintDebug assembleDebug --console=plain --no-daemon
+            & $gradleBin "test${flavorCap}DebugUnitTest" "lint${flavorCap}Debug" "assemble${flavorCap}Debug" --console=plain --no-daemon
         }
         "debug" {
-            & $gradleBin assembleDebug --console=plain --no-daemon
+            & $gradleBin "assemble${flavorCap}Debug" --console=plain --no-daemon
         }
         "release" {
-            & $gradleBin assembleRelease --console=plain --no-daemon
+            & $gradleBin "assemble${flavorCap}Release" --console=plain --no-daemon
+        }
+        "releaseAll" {
+            & $gradleBin testStandardDebugUnitTest lintStandardDebug assembleStandardRelease assembleWithTtsRelease --console=plain --no-daemon
         }
     }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

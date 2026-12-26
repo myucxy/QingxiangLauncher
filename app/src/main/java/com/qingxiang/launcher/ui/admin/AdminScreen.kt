@@ -102,6 +102,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -113,6 +114,10 @@ import com.qingxiang.launcher.core.guard.rules.GuardRuleEngine
 import com.qingxiang.launcher.core.rom.LunarisOptimizationOptions
 import com.qingxiang.launcher.core.rom.RomBrand
 import com.qingxiang.launcher.core.rom.RomHelper
+import com.qingxiang.launcher.core.tts.BundledTtsAction
+import com.qingxiang.launcher.core.tts.BundledTtsPolicy
+import com.qingxiang.launcher.core.tts.BundledTtsStatus
+import com.qingxiang.launcher.core.tts.BundledTtsWorkState
 import com.qingxiang.launcher.core.tts.TtsEngineStatus
 import com.qingxiang.launcher.core.update.ManualUpdateUiState
 import com.qingxiang.launcher.core.update.RemoteReleaseInfo
@@ -158,6 +163,8 @@ fun AdminScreen(
     guardStatus: GuardStatusSnapshot,
     maintenanceRemainingSec: Long,
     ttsEngineStatus: TtsEngineStatus,
+    bundledTtsStatus: BundledTtsStatus,
+    bundledTtsWorkState: BundledTtsWorkState,
     manualUpdateState: ManualUpdateUiState,
     installedCertFingerprint: String,
     onCreateCameraUri: () -> Pair<Uri, File>,
@@ -165,6 +172,7 @@ fun AdminScreen(
     onBackToHome: () -> Unit,
     onRefreshInstalledApps: () -> Unit,
     onRefreshGuardStatus: (probeRoot: Boolean) -> Unit,
+    onRefreshBundledTtsStatus: () -> Unit,
     onSaveContact: (FamilyContactEntity, Uri?) -> Unit,
     onApprovePendingContact: (FamilyContactEntity) -> Unit,
     onToggleAutoApproveWeChatShortcut: (Boolean) -> Unit,
@@ -182,6 +190,14 @@ fun AdminScreen(
     ) -> Unit,
     onUpdateTtsSettings: ((TtsSettings) -> TtsSettings) -> Unit,
     onTestTts: (String) -> Unit,
+    onExtractAndInstallBundledTts: (forceReextract: Boolean, preferRoot: Boolean) -> Unit,
+    onImportLocalTtsApk: (Uri) -> Unit,
+    onInstallPreparedTtsApk: (preferRoot: Boolean) -> Unit,
+    onSetBundledTtsDefaultWithRoot: () -> Unit,
+    onReinitializeTtsAndTest: () -> Unit,
+    onOpenUnknownSourcesForTts: () -> Unit,
+    onClearBundledTtsCache: () -> Unit,
+    onResetBundledTtsWorkState: () -> Unit,
     onToggleAccessibilityGuard: (installer: Boolean?, download: Boolean?, ads: Boolean?) -> Unit,
     onEnterMaintenance: (Int) -> Unit,
     onExitMaintenance: () -> Unit,
@@ -218,6 +234,7 @@ fun AdminScreen(
         LaunchedEffect(Unit) {
             onRefreshGuardStatus(!guardStatus.rootProbed)
             onRefreshInstalledApps()
+            onRefreshBundledTtsStatus()
         }
 
         val tabs = remember(pendingContacts.size) {
@@ -254,7 +271,8 @@ fun AdminScreen(
                         IconButton(onClick = {
                             onRefreshGuardStatus(true)
                             onRefreshInstalledApps()
-                            onShowMessage("已刷新权限与应用状态")
+                            onRefreshBundledTtsStatus()
+                            onShowMessage("已刷新权限、语音与应用状态")
                         }) {
                             Icon(Icons.Default.Refresh, contentDescription = "刷新")
                         }
@@ -317,10 +335,21 @@ fun AdminScreen(
 
                     2 -> TtsAndDisplayTab(
                         settings = settings,
+                        guardStatus = guardStatus,
                         ttsEngineStatus = ttsEngineStatus,
+                        bundledTtsStatus = bundledTtsStatus,
+                        bundledTtsWorkState = bundledTtsWorkState,
                         onUpdateUiSettings = onUpdateUiSettings,
                         onUpdateTtsSettings = onUpdateTtsSettings,
-                        onTestTts = onTestTts
+                        onTestTts = onTestTts,
+                        onExtractAndInstallBundledTts = onExtractAndInstallBundledTts,
+                        onImportLocalTtsApk = onImportLocalTtsApk,
+                        onInstallPreparedTtsApk = onInstallPreparedTtsApk,
+                        onSetBundledTtsDefaultWithRoot = onSetBundledTtsDefaultWithRoot,
+                        onReinitializeTtsAndTest = onReinitializeTtsAndTest,
+                        onOpenUnknownSourcesForTts = onOpenUnknownSourcesForTts,
+                        onClearBundledTtsCache = onClearBundledTtsCache,
+                        onResetBundledTtsWorkState = onResetBundledTtsWorkState
                     )
 
                     3 -> GuardAndHealthTab(
@@ -624,7 +653,7 @@ private fun ContactsAdminTab(
         if (contacts.isNotEmpty()) {
             item(key = "approved_contacts_label") {
                 Text(
-                    text = "已显示在老人桌面的亲友（${contacts.size}，点击卡片可修改照片、称呼与拨打方式）",
+                    text = "已显示的亲友（${contacts.size}，点卡片可改头像、称呼与拨打方式）",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -908,14 +937,15 @@ private fun ContactEditorDialog(
                 OutlinedTextField(
                     value = displayName,
                     onValueChange = { displayName = it; validationError = null },
-                    label = { Text("桌面显示名称（如：大儿子）*") },
+                    label = { Text("桌面显示称呼 *") },
+                    placeholder = { Text("如：大儿子、闺女") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = wechatId,
                     onValueChange = { wechatId = it.trim() },
-                    label = { Text("微信号（推荐，唯一不变，防改昵称失效）") },
+                    label = { Text("微信号（推荐，唯一不变）") },
                     placeholder = { Text("如 wxid_xxx 或自定义微信号") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -923,21 +953,24 @@ private fun ContactEditorDialog(
                 OutlinedTextField(
                     value = wechatName,
                     onValueChange = { wechatName = it },
-                    label = { Text("微信备注名/昵称（可选，来电播报匹配用）") },
+                    label = { Text("微信备注名 / 昵称（可选）") },
+                    placeholder = { Text("用于来电播报匹配") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = wechatBackup,
                     onValueChange = { wechatBackup = it },
-                    label = { Text("备选微信名称（防改备注失效，可选）") },
+                    label = { Text("备选微信名称（可选）") },
+                    placeholder = { Text("防止改备注后匹配不到") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = phoneNumber,
                     onValueChange = { phoneNumber = it },
-                    label = { Text("手机号码（直拨与来电播报用）") },
+                    label = { Text("手机号码（直拨与来电播报）") },
+                    placeholder = { Text("11 位手机号") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -1159,7 +1192,10 @@ private fun WhitelistAppsTab(
 @Composable
 private fun TtsAndDisplayTab(
     settings: LauncherSettings,
+    guardStatus: GuardStatusSnapshot,
     ttsEngineStatus: TtsEngineStatus,
+    bundledTtsStatus: BundledTtsStatus,
+    bundledTtsWorkState: BundledTtsWorkState,
     onUpdateUiSettings: (
         FontScaleLevel?,
         ThemeMode?,
@@ -1169,10 +1205,24 @@ private fun TtsAndDisplayTab(
         HomeScrollDirection?
     ) -> Unit,
     onUpdateTtsSettings: ((TtsSettings) -> TtsSettings) -> Unit,
-    onTestTts: (String) -> Unit
+    onTestTts: (String) -> Unit,
+    onExtractAndInstallBundledTts: (forceReextract: Boolean, preferRoot: Boolean) -> Unit,
+    onImportLocalTtsApk: (Uri) -> Unit,
+    onInstallPreparedTtsApk: (preferRoot: Boolean) -> Unit,
+    onSetBundledTtsDefaultWithRoot: () -> Unit,
+    onReinitializeTtsAndTest: () -> Unit,
+    onOpenUnknownSourcesForTts: () -> Unit,
+    onClearBundledTtsCache: () -> Unit,
+    onResetBundledTtsWorkState: () -> Unit
 ) {
     val context = LocalContext.current
     val tts = settings.tts
+
+    val importTtsApkLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportLocalTtsApk(uri)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1250,6 +1300,28 @@ private fun TtsAndDisplayTab(
                     }
                 }
             }
+        }
+
+        item(key = "offline_tts_bundle_card") {
+            OfflineTtsBundleCard(
+                guardStatus = guardStatus,
+                ttsEngineStatus = ttsEngineStatus,
+                status = bundledTtsStatus,
+                workState = bundledTtsWorkState,
+                onExtractAndInstall = onExtractAndInstallBundledTts,
+                onPickLocalTtsApk = {
+                    importTtsApkLauncher.launch(
+                        arrayOf("application/vnd.android.package-archive", "application/octet-stream", "*/*")
+                    )
+                },
+                onInstallPreparedApk = onInstallPreparedTtsApk,
+                onSetDefaultWithRoot = onSetBundledTtsDefaultWithRoot,
+                onOpenSystemTtsSettings = { RomHelper.openTtsSettings(context) },
+                onOpenUnknownSources = onOpenUnknownSourcesForTts,
+                onReinitializeAndTest = onReinitializeTtsAndTest,
+                onClearCache = onClearBundledTtsCache,
+                onResetWorkState = onResetBundledTtsWorkState
+            )
         }
 
         item(key = "tts_settings_card") {
@@ -1369,6 +1441,568 @@ private fun TtsAndDisplayTab(
         }
 
         item(key = "tts_bottom_spacer") { Spacer(modifier = Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun OfflineTtsBundleCard(
+    guardStatus: GuardStatusSnapshot,
+    ttsEngineStatus: TtsEngineStatus,
+    status: BundledTtsStatus,
+    workState: BundledTtsWorkState,
+    onExtractAndInstall: (forceReextract: Boolean, preferRoot: Boolean) -> Unit,
+    onPickLocalTtsApk: () -> Unit,
+    onInstallPreparedApk: (preferRoot: Boolean) -> Unit,
+    onSetDefaultWithRoot: () -> Unit,
+    onOpenSystemTtsSettings: () -> Unit,
+    onOpenUnknownSources: () -> Unit,
+    onReinitializeAndTest: () -> Unit,
+    onClearCache: () -> Unit,
+    onResetWorkState: () -> Unit
+) {
+    val isBusy = workState is BundledTtsWorkState.Extracting || workState is BundledTtsWorkState.Installing
+    val allReady = status.recommendedAction == BundledTtsAction.ALL_READY
+    val standardOk = status.recommendedAction == BundledTtsAction.STANDARD_EDITION_SYSTEM_OK
+    val isGood = allReady || standardOk
+    var showGuide by remember(isGood) { mutableStateOf(!isGood) }
+
+    val pillText = when (status.recommendedAction) {
+        BundledTtsAction.ALL_READY -> "离线已就绪"
+        BundledTtsAction.NEED_SET_DEFAULT -> "待设默认"
+        BundledTtsAction.READY_TO_INSTALL_EXTRACTED -> "已释放待装"
+        BundledTtsAction.NEED_EXTRACT_AND_INSTALL -> "待释放安装"
+        BundledTtsAction.STANDARD_EDITION_SYSTEM_OK -> "系统语音正常"
+        BundledTtsAction.STANDARD_EDITION_MISSING_TTS -> "缺少中文语音"
+    }
+    val pillBg = if (isGood) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.errorContainer
+    }
+    val pillFg = if (isGood) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        AlertRed
+    }
+
+    val bundledMb = BundledTtsPolicy.formatMegabytes(status.bundledSizeBytes)
+    val extractedMb = BundledTtsPolicy.formatMegabytes(status.extractedFileSizeBytes)
+    val currentEngineLabel = formatTtsEngineDisplayName(status.currentSystemEngine)
+
+    AdminSectionCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "离线中文语音包（Sherpa-ONNX）",
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
+            StatusPill(text = pillText, containerColor = pillBg, contentColor = pillFg)
+        }
+
+        // Compact structured status panel: auto-detected at every resume & action
+        Surface(
+            shape = AdminRowShape,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                TtsStatusInfoRow(
+                    label = "当前版本",
+                    value = if (status.hasBundledAsset) "内置离线语音版（$bundledMb）" else "标准轻量版（支持本地导入）",
+                    ok = true
+                )
+                TtsStatusInfoRow(
+                    label = "释放目录",
+                    value = when {
+                        status.isExtractedAndValid -> "已释放校验通过（$extractedMb）"
+                        status.extractedFileSizeBytes > 0L -> "已暂存导入包（$extractedMb）"
+                        status.isEngineInstalled -> "已清理（引擎已装，无需保留）"
+                        status.hasBundledAsset -> "尚未释放（点击后自动释放）"
+                        else -> "未导入本地安装包"
+                    },
+                    ok = status.isExtractedAndValid || status.isEngineInstalled || standardOk
+                )
+                TtsStatusInfoRow(
+                    label = "语音引擎",
+                    value = when {
+                        status.isEngineInstalled -> "已安装 Sherpa-ONNX 离线引擎"
+                        standardOk -> "已使用系统中文语音引擎"
+                        else -> "尚未安装 Sherpa-ONNX"
+                    },
+                    ok = status.isEngineInstalled || standardOk
+                )
+                TtsStatusInfoRow(
+                    label = "系统首选",
+                    value = when {
+                        status.isDefaultSystemEngine -> "Sherpa-ONNX（已设为默认）"
+                        standardOk -> "$currentEngineLabel（运行正常）"
+                        status.currentSystemEngine.isNotBlank() -> "$currentEngineLabel（建议切换）"
+                        else -> "未指定系统默认语音引擎"
+                    },
+                    ok = status.isDefaultSystemEngine || standardOk
+                )
+            }
+        }
+
+        // Live extraction / installation / guided status banner
+        when (workState) {
+            is BundledTtsWorkState.Extracting -> {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LinearProgressIndicator(
+                        progress = { (workState.percent / 100f).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = workState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            is BundledTtsWorkState.Installing -> {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(
+                        text = workState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            is BundledTtsWorkState.NeedUnknownSourcesPermission -> {
+                Surface(
+                    shape = AdminRowShape,
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "无 Root 安装需先授予「允许安装来自此来源的应用」权限，授权返回后点右侧「立即安装」。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AlertRed
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onOpenUnknownSources,
+                                contentPadding = CompactButtonPadding,
+                                modifier = Modifier.weight(1f)
+                            ) { Text("去授权", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            Button(
+                                onClick = { onInstallPreparedApk(false) },
+                                contentPadding = CompactButtonPadding,
+                                modifier = Modifier.weight(1f)
+                            ) { Text("立即安装", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        }
+                    }
+                }
+            }
+
+            is BundledTtsWorkState.GuidedNonRootStep -> {
+                Surface(
+                    shape = AdminRowShape,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = workState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        if (workState.maintenanceWindowOpened) {
+                            Text(
+                                text = "已自动开启 3 分钟维护放行，防止拦截授权与安装界面，结束后自动恢复防护。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (!status.isEngineInstalled && status.extractedFileSizeBytes > 0L) {
+                            Button(
+                                enabled = !isBusy,
+                                onClick = { onInstallPreparedApk(false) },
+                                contentPadding = CompactButtonPadding,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("调起系统安装器", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        }
+                    }
+                }
+            }
+
+            is BundledTtsWorkState.Completed -> {
+                Surface(
+                    shape = AdminRowShape,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = workState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onResetWorkState,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) { Text("知道了") }
+                    }
+                }
+            }
+
+            is BundledTtsWorkState.Error -> {
+                Surface(
+                    shape = AdminRowShape,
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = workState.reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AlertRed,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onResetWorkState,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) { Text("关闭") }
+                    }
+                }
+            }
+
+            BundledTtsWorkState.Idle -> Unit
+        }
+
+        // Primary & Secondary actions tailored for With-TTS vs Standard edition & Root vs Non-Root
+        if (status.hasBundledAsset) {
+            val primaryText = when (status.recommendedAction) {
+                BundledTtsAction.ALL_READY -> "重载语音引擎并试听验证"
+                BundledTtsAction.NEED_SET_DEFAULT ->
+                    if (guardStatus.isRootAvailable) "Root 一键设为默认引擎"
+                    else "前往系统设置切为 Sherpa-ONNX"
+                BundledTtsAction.READY_TO_INSTALL_EXTRACTED ->
+                    if (guardStatus.isRootAvailable) "直接安装（已释放免重拷贝）"
+                    else "调起安装（已释放免重拷贝）"
+                BundledTtsAction.NEED_EXTRACT_AND_INSTALL ->
+                    if (guardStatus.isRootAvailable) "一键释放并静默安装（$bundledMb）"
+                    else "释放并引导安装（$bundledMb）"
+                else -> "一键释放并安装离线语音"
+            }
+
+            Button(
+                enabled = !isBusy,
+                onClick = {
+                    when (status.recommendedAction) {
+                        BundledTtsAction.ALL_READY -> onReinitializeAndTest()
+                        BundledTtsAction.NEED_SET_DEFAULT -> {
+                            if (guardStatus.isRootAvailable) onSetDefaultWithRoot()
+                            else onOpenSystemTtsSettings()
+                        }
+                        BundledTtsAction.READY_TO_INSTALL_EXTRACTED,
+                        BundledTtsAction.NEED_EXTRACT_AND_INSTALL -> onExtractAndInstall(false, true)
+                        else -> onExtractAndInstall(false, true)
+                    }
+                },
+                contentPadding = CompactButtonPadding,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(primaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    enabled = !isBusy,
+                    onClick = { onExtractAndInstall(true, true) },
+                    contentPadding = CompactButtonPadding,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("重新释放安装", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (status.extractedFileSizeBytes > 0L) {
+                    OutlinedButton(
+                        enabled = !isBusy,
+                        onClick = onClearCache,
+                        contentPadding = CompactButtonPadding,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("清理释放缓存", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                } else {
+                    OutlinedButton(
+                        enabled = !isBusy,
+                        onClick = onOpenSystemTtsSettings,
+                        contentPadding = CompactButtonPadding,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("系统语音设置", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        } else {
+            // Standard 3.7 MB edition: supports importing any local offline TTS APK + cache cleanup + guided flow
+            Button(
+                enabled = !isBusy,
+                onClick = onPickLocalTtsApk,
+                contentPadding = CompactButtonPadding,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("导入本地离线语音 APK 并安装", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    enabled = !isBusy,
+                    onClick = onOpenSystemTtsSettings,
+                    contentPadding = CompactButtonPadding,
+                    modifier = Modifier.weight(1f)
+                ) { Text("系统语音设置", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                if (status.extractedFileSizeBytes > 0L) {
+                    OutlinedButton(
+                        enabled = !isBusy,
+                        onClick = onClearCache,
+                        contentPadding = CompactButtonPadding,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("清理暂存缓存", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                } else {
+                    OutlinedButton(
+                        enabled = !isBusy,
+                        onClick = onReinitializeAndTest,
+                        contentPadding = CompactButtonPadding,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("重载并试听", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                }
+            }
+        }
+
+        // Complete live-updating 3-step Non-Root guided checklist
+        val doneSteps = listOf(
+            status.isEngineInstalled || standardOk,
+            status.isDefaultSystemEngine || standardOk,
+            ttsEngineStatus == TtsEngineStatus.READY
+        ).count { it }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+        CollapsibleRowHeader(
+            title = "无 Root 手机三步启用引导（已完成 $doneSteps/3）",
+            expanded = showGuide,
+            onToggle = { showGuide = !showGuide }
+        )
+
+        if (showGuide) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                GuidedTtsStepRow(
+                    stepNumber = 1,
+                    done = status.isEngineInstalled || standardOk,
+                    title = "释放并安装离线语音包",
+                    subtitle = when {
+                        status.isEngineInstalled -> "已检测到 Sherpa-ONNX 引擎安装包"
+                        standardOk -> "当前系统中文语音引擎已可直接工作"
+                        !status.canRequestPackageInstalls -> "首次需先允许本应用安装未知来源（自动维护放行），返回后再点安装"
+                        else -> "点击右侧按钮释放并调起系统安装界面，点「安装」即可"
+                    },
+                    actionLabel = when {
+                        !status.hasBundledAsset && status.extractedFileSizeBytes > 0L && !status.isEngineInstalled -> "立即安装"
+                        !status.hasBundledAsset -> "选本地包"
+                        !status.canRequestPackageInstalls && !status.isEngineInstalled -> "去授权"
+                        status.isEngineInstalled -> "重装"
+                        else -> "引导安装"
+                    },
+                    enabled = !isBusy,
+                    onAction = {
+                        when {
+                            !status.hasBundledAsset && status.extractedFileSizeBytes > 0L && !status.isEngineInstalled ->
+                                onInstallPreparedApk(false)
+                            !status.hasBundledAsset -> onPickLocalTtsApk()
+                            !status.canRequestPackageInstalls && !status.isEngineInstalled -> onOpenUnknownSources()
+                            else -> onExtractAndInstall(false, false)
+                        }
+                    }
+                )
+                GuidedTtsStepRow(
+                    stepNumber = 2,
+                    done = status.isDefaultSystemEngine || standardOk,
+                    title = "系统首选引擎切为 Sherpa-ONNX",
+                    subtitle = if (status.isDefaultSystemEngine || standardOk) {
+                        "系统默认文字转语音引擎已生效"
+                    } else {
+                        "打开“文字转语音输出” → 点击“首选引擎” → 选择 Sherpa-ONNX"
+                    },
+                    actionLabel = if (status.isDefaultSystemEngine || standardOk) "去查看" else "去切换",
+                    enabled = !isBusy,
+                    onAction = onOpenSystemTtsSettings
+                )
+                GuidedTtsStepRow(
+                    stepNumber = 3,
+                    done = ttsEngineStatus == TtsEngineStatus.READY,
+                    title = "返回本页重载并试听确认",
+                    subtitle = if (ttsEngineStatus == TtsEngineStatus.READY) {
+                        "离线中文朗读已就绪，断网也可正常播报时间与来电"
+                    } else {
+                        "切完引擎返回后点击右侧按钮，立即重载并试听中文播报"
+                    },
+                    actionLabel = "重载试听",
+                    enabled = !isBusy,
+                    onAction = onReinitializeAndTest
+                )
+                Text(
+                    text = "说明：安装完成并试听正常后，可点击上方「清理释放缓存」回收约 145 MB 临时安装文件，不影响已安装的语音引擎。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+private fun formatTtsEngineDisplayName(pkg: String): String = when (pkg.lowercase(Locale.ROOT)) {
+    "" -> "系统默认"
+    "com.k2fsa.sherpa.onnx.tts.engine" -> "Sherpa-ONNX"
+    "com.google.android.tts" -> "Google 语音"
+    "com.xiaomi.mibrain.speech" -> "小米语音"
+    "com.iflytek.speechsuite", "com.iflytek.vflynote" -> "讯飞语音"
+    "com.samsung.smt" -> "三星语音"
+    "com.huawei.hiai.engines", "com.huawei.tts" -> "华为语音"
+    else -> pkg.substringAfterLast('.').ifBlank { pkg }
+}
+
+@Composable
+private fun TtsStatusInfoRow(
+    label: String,
+    value: String,
+    ok: Boolean
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            color = if (ok) MaterialTheme.colorScheme.onSurface else AlertRed,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun GuidedTtsStepRow(
+    stepNumber: Int,
+    done: Boolean,
+    title: String,
+    subtitle: String,
+    actionLabel: String,
+    enabled: Boolean,
+    onAction: () -> Unit
+) {
+    Surface(
+        shape = AdminRowShape,
+        color = if (done) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        },
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (done) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "已完成",
+                    tint = JadePrimary,
+                    modifier = Modifier.size(22.dp)
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stepNumber.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.width(6.dp))
+            OutlinedButton(
+                enabled = enabled,
+                onClick = onAction,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1
+                )
+            }
+        }
     }
 }
 
@@ -2431,7 +3065,11 @@ private fun LunarisOptimizationCard(
             onClick = onOpenRecentsSettings,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("打开系统最近任务设置（可关闭「截屏 / Lens」按钮）")
+            Text(
+                "打开系统最近任务设置（关闭「截屏 / Lens」）",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         if (!guardStatus.isRootAvailable && !guardStatus.isDeviceOwner) {
@@ -2480,7 +3118,7 @@ private fun MobileDataGuardCard(
             )
         }
         SwitchRow(
-            title = "默认始终关闭移动数据（插卡/换卡持续生效）",
+            title = "默认始终关闭移动数据（换卡仍生效）",
             subtitle = "默认开启：即使未插卡也会预先开启，重新插卡、换卡或重启后自动保持断流防偷跑话费（正常打电话与发短信不受影响）。",
             checked = keepMobileDataOff,
             onCheckedChange = onToggleKeepMobileDataOff
