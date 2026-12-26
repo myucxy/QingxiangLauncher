@@ -56,7 +56,7 @@ jobs:
           echo "Building release tag=${TAG_NAME} (versionName=${VERSION_NAME}, versionCode=${VERSION_CODE})"
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -143,24 +143,33 @@ jobs:
           cp app/build/outputs/apk/standard/release/app-standard-release.apk "${STD_APK}"
           cp app/build/outputs/apk/withTts/release/app-withTts-release.apk "${TTS_APK}"
 
-          APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1)
+          if [[ -x "${ANDROID_HOME}/build-tools/34.0.0/apksigner" ]]; then
+            APKSIGNER="${ANDROID_HOME}/build-tools/34.0.0/apksigner"
+          else
+            APKSIGNER=$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -name apksigner -perm -u+x | sort -V | tail -n 1)
+          fi
           if [[ -z "${APKSIGNER}" ]]; then
             echo "::error::apksigner not found under ${ANDROID_HOME}/build-tools"
             exit 1
           fi
+          echo "Using apksigner: ${APKSIGNER}"
 
           for apk in "${STD_APK}" "${TTS_APK}"; do
             echo "Verifying APK signature: $(basename "$apk")"
-            CERT_OUT=$("${APKSIGNER}" verify --print-certs "${apk}")
-            echo "${CERT_OUT}" | grep -E 'Signer #1 certificate (DN|SHA-256)'
-            ACTUAL_CERT=$(echo "${CERT_OUT}" | grep 'Signer #1 certificate SHA-256 digest:' | head -n1 | awk '{print $NF}')
+            if ! CERT_OUT=$("${APKSIGNER}" verify --print-certs "${apk}" 2>&1); then
+              echo "::error::apksigner verify failed for $(basename "$apk"):"
+              echo "${CERT_OUT}"
+              exit 1
+            fi
+            echo "${CERT_OUT}"
+            ACTUAL_CERT=$(printf '%s\n' "${CERT_OUT}" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ { print $2; exit }' | tr -d '[:space:]')
             if [[ "${ACTUAL_CERT}" != "${EXPECTED_SIGNING_CERT_SHA256}" ]]; then
-              echo "::error::Signing cert mismatch for $(basename "$apk"): got ${ACTUAL_CERT}, expected ${EXPECTED_SIGNING_CERT_SHA256}"
+              echo "::error::Signing cert mismatch for $(basename "$apk"): got '${ACTUAL_CERT}', expected '${EXPECTED_SIGNING_CERT_SHA256}'"
               exit 1
             fi
           done
 
-          # Sanity-check sizes and bundled uncompressed TTS asset entry
+          # Sanity-check sizes and bundled uncompressed TTS asset entry (SIGPIPE-safe)
           STD_SIZE=$(stat -c%s "${STD_APK}")
           TTS_SIZE=$(stat -c%s "${TTS_APK}")
           echo "Standard APK size: ${STD_SIZE} bytes"
@@ -173,7 +182,12 @@ jobs:
             echo "::error::With-TTS APK unexpectedly small (${TTS_SIZE} bytes) — bundled TTS asset missing?"
             exit 1
           fi
-          unzip -l "${TTS_APK}" | grep -q 'assets/tts/offline_tts_zh.apk'
+          unzip -Z1 "${TTS_APK}" > "${DIST_DIR}/tts_entries.txt"
+          if ! grep -Fxq 'assets/tts/offline_tts_zh.apk' "${DIST_DIR}/tts_entries.txt"; then
+            echo "::error::Bundled asset assets/tts/offline_tts_zh.apk not found in $(basename "${TTS_APK}")"
+            exit 1
+          fi
+          rm -f "${DIST_DIR}/tts_entries.txt"
 
           (
             cd "${DIST_DIR}"
