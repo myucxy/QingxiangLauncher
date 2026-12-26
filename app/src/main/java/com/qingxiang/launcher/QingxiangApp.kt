@@ -10,6 +10,7 @@ import com.qingxiang.launcher.core.guard.root.RootPolicyController
 import com.qingxiang.launcher.core.rom.LunarisSeniorOptimizer
 import com.qingxiang.launcher.core.tts.TtsManager
 import com.qingxiang.launcher.core.update.ManualUpdateManager
+import com.qingxiang.launcher.core.wechat.WeChatDirectIntentHelper
 import com.qingxiang.launcher.data.avatar.AvatarStorageManager
 import com.qingxiang.launcher.data.db.QingxiangDatabase
 import com.qingxiang.launcher.data.prefs.LauncherSettings
@@ -44,6 +45,8 @@ class QingxiangApp : Application() {
         private set
     lateinit var manualUpdateManager: ManualUpdateManager
         private set
+    lateinit var weChatDirectIntentHelper: WeChatDirectIntentHelper
+        private set
 
     /** Fast lock-free cache read by AccessibilityService on hot event path. */
     @Volatile
@@ -72,6 +75,7 @@ class QingxiangApp : Application() {
         )
         lunarisSeniorOptimizer = LunarisSeniorOptimizer(packageName)
         manualUpdateManager = ManualUpdateManager(this)
+        weChatDirectIntentHelper = WeChatDirectIntentHelper(this)
 
         appScope.launch {
             settingsRepository.settingsFlow.collect { latest ->

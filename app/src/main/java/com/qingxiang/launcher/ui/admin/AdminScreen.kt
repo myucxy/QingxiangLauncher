@@ -2426,7 +2426,11 @@ private fun L3RootCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("L3 Root 超级防护（KernelSU / Magisk）", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = "L3 Root 超级防护（KernelSU / Magisk）",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
             StatusPill(
                 text = when {
                     guardStatus.isRootAvailable -> "已授权"
@@ -2543,7 +2547,11 @@ private fun RomHealthCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("机型权限体检：${brand.displayName}", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = "机型权限体检：${brand.displayName}",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
+            )
             StatusPill(
                 text = if (perms.allPhoneGranted && guardStatus.isDefaultHome && guardStatus.accessibilityEnabled) "核心就绪" else "待补全",
                 containerColor = if (perms.allPhoneGranted && guardStatus.isDefaultHome && guardStatus.accessibilityEnabled) {

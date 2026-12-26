@@ -40,7 +40,7 @@ data class WeChatRuleConfig(
         "向你发起了视频通话",
         "向你发起了语音通话"
     ),
-    val callTimeoutMs: Long = 12_000L
+    val callTimeoutMs: Long = 18_000L
 ) {
     companion object {
         private val json = Json {

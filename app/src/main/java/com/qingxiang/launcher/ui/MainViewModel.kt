@@ -215,6 +215,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             CallActionType.WECHAT_VIDEO,
             CallActionType.WECHAT_VOICE -> {
+                // Fast zero-click path: official Android ContactsContract WeChat VoIP intent
+                if (app.weChatDirectIntentHelper.tryLaunchDirectCall(contact, action)) {
+                    if (tts.masterEnabled && tts.speakOnTap) {
+                        app.ttsManager.speakImmediate("正在为您给${contact.displayName}拨打${action.label}，请稍候。", tts.speechRate)
+                    }
+                    return
+                }
                 val service = QingxiangAccessibilityService.instance
                 if (service == null) {
                     val err = "尚未开启无障碍服务，请让家人到后台开启后再拨打微信通话"
