@@ -17,6 +17,7 @@ import com.qingxiang.launcher.core.accessibility.QingxiangAccessibilityService
 import com.qingxiang.launcher.core.call.WeChatCallNotificationListener
 import com.qingxiang.launcher.core.guard.dpc.DpcPolicyController
 import com.qingxiang.launcher.core.guard.root.RootPolicyController
+import com.qingxiang.launcher.core.rom.LunarisSystemBackup
 import com.qingxiang.launcher.core.rom.RomHelper
 import com.qingxiang.launcher.data.prefs.SettingsRepository
 import kotlinx.coroutines.delay
@@ -223,6 +224,13 @@ class GuardCoordinator(
                 allowZombieRebind = false,
                 reapplyFrozenPackages = guard.rootFrozenPackages
             )
+        }
+        // Android 16 clears `com.android.shell` FRRO overlays on reboot; automatically restore "全部清除"
+        if (isRoot && RomHelper.isLunarisAosp(context)) {
+            val lunarisBackup = LunarisSystemBackup.fromJsonOrNull(guard.lunarisBackupJson)
+            if (lunarisBackup?.recentsClearAllLocalizedApplied == true) {
+                rootController.ensureLunarisRecentsLocalized()
+            }
         }
         if (guard.keepMobileDataOff && !isInActiveMaintenance) {
             enforceMobileDataOffLocked(

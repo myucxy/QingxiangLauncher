@@ -258,6 +258,34 @@ class RootPolicyController(
         }
     }
 
+    /**
+     * Re-applies the LunarisAOSP Recents "Clear all" -> "全部清除" FRRO overlay when Android 16
+     * clears `com.android.shell` fabricated overlays on reboot. Returns true if re-applied.
+     */
+    suspend fun ensureLunarisRecentsLocalized(): Result<Boolean> {
+        val listRes = shell.execRoot("cmd overlay list com.android.launcher3")
+        if (listRes.isSuccess && (
+                listRes.stdout.contains("[x] com.android.shell:qingxiang_recents_zh") ||
+                    listRes.stdout.contains("[x] com.qingxiang.overlay.launcher3.recentszh")
+                )
+        ) {
+            return Result.success(false)
+        }
+        val fabRes = shell.execRoot(
+            "cmd overlay fabricate --target com.android.launcher3 --name qingxiang_recents_zh com.android.launcher3:string/recents_clear_all_title 0x03 '全部清除'"
+        )
+        val enRes = shell.execRoot("cmd overlay enable com.android.shell:qingxiang_recents_zh")
+        return if (fabRes.isSuccess && enRes.isSuccess) {
+            Result.success(true)
+        } else {
+            Result.failure(
+                IllegalStateException(
+                    "恢复最近任务汉化叠层失败: ${enRes.stderr.ifBlank { fabRes.stderr }}"
+                )
+            )
+        }
+    }
+
     companion object {
         internal fun canonicalComponentKey(token: String): String {
             val parts = token.split("/", limit = 2)

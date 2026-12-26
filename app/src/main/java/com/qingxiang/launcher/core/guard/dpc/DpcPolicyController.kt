@@ -130,6 +130,12 @@ class DpcPolicyController(private val context: Context) {
     }
 
     private fun setRestriction(restriction: String, enabled: Boolean) {
+        // Avoid redundant DevicePolicyManager disk writes on every Home onResume when state already matches
+        val alreadyEnabled = runCatching {
+            dpm.getUserRestrictions(adminComponent).getBoolean(restriction, false)
+        }.getOrNull()
+        if (alreadyEnabled == enabled) return
+
         if (enabled) {
             dpm.addUserRestriction(adminComponent, restriction)
         } else {

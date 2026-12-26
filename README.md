@@ -2,7 +2,7 @@
 
 面向中国家庭长辈的**纯本地、零广告、防误触、防非法安装**安卓适老化桌面与三级安全守护应用。
 
-> 正式版 APK 下载与校验摘要请前往 [GitHub Releases](https://github.com/myucxy/QingxiangLauncher/releases)（最新正式版：`v1.2.0`，提供 **3.7 MB 标准轻量版** 与 **148.8 MB 内置离线中文语音版** 双版本）。
+> 正式版 APK 下载与校验摘要请前往 [GitHub Releases](https://github.com/myucxy/QingxiangLauncher/releases)（最新正式版：`v1.2.1`，提供 **3.7 MB 标准轻量版** 与 **148.8 MB 内置离线中文语音版** 双版本）。
 
 ---
 
@@ -119,8 +119,8 @@
 
 | 版本文件名 | 体积 | 适用场景 |
 |---|---|---|
-| `QingxiangLauncher-v1.2.0-with-tts-release.apk` | ~148.8 MB | **类原生 / 海外版 / 缺少中文语音的安卓机推荐**：内置完整 Sherpa-ONNX 离线中文语音包，断网可用，支持 Root 一键静默装与免 Root 三步引导安装 |
-| `QingxiangLauncher-v1.2.0-standard-release.apk` | ~3.7 MB | **已自带清晰中文语音的国产 ROM 首选**：超轻量安装包，后续仍可在后台通过「导入本地离线语音 APK」随时补装 |
+| `QingxiangLauncher-v1.2.1-with-tts-release.apk` | ~148.8 MB | **类原生 / 海外版 / 缺少中文语音的安卓机推荐**：内置完整 Sherpa-ONNX 离线中文语音包，断网可用，支持 Root 一键静默装与免 Root 三步引导安装 |
+| `QingxiangLauncher-v1.2.1-standard-release.apk` | ~3.7 MB | **已自带清晰中文语音的国产 ROM 首选**：超轻量安装包，后续仍可在后台通过「导入本地离线语音 APK」随时补装 |
 
 ## 编译与打包
 

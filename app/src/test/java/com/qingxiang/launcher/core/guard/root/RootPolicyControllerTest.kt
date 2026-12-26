@@ -10,7 +10,8 @@ import java.io.File
 private class FakeShellExecutor(
     private val existingAccessibilityServices: String = "com.other.app/.OtherService",
     private val failSettingsGet: Boolean = false,
-    private val pmInstallStdout: String = "Success"
+    private val pmInstallStdout: String = "Success",
+    private val overlayListStdout: String = "com.android.launcher3\n[x] com.android.launcher3.auto_generated_rro_product__"
 ) : ShellExecutor {
     val executedCommands = mutableListOf<String>()
 
@@ -23,6 +24,7 @@ private class FakeShellExecutor(
                 if (failSettingsGet) ShellResult(1, "", "permission denied")
                 else ShellResult(0, existingAccessibilityServices, "")
             }
+            command == "cmd overlay list com.android.launcher3" -> ShellResult(0, overlayListStdout, "")
             command.contains("pm install") -> ShellResult(0, pmInstallStdout, "")
             else -> ShellResult(0, "ok", "")
         }
@@ -203,5 +205,21 @@ class RootPolicyControllerTest {
         } finally {
             tempApk.delete()
         }
+    }
+
+    @Test
+    fun `re-applies Lunaris Recents Chinese overlay only when cleared on reboot`() = runTest {
+        val clearedShell = FakeShellExecutor()
+        val clearedController = RootPolicyController("com.qingxiang.launcher", clearedShell)
+        assertEquals(true, clearedController.ensureLunarisRecentsLocalized().getOrNull())
+        assertTrue(clearedShell.executedCommands.any { it.contains("cmd overlay fabricate") && it.contains("全部清除") })
+        assertTrue(clearedShell.executedCommands.any { it == "cmd overlay enable com.android.shell:qingxiang_recents_zh" })
+
+        val alreadyActiveShell = FakeShellExecutor(
+            overlayListStdout = "com.android.launcher3\n[x] com.android.shell:qingxiang_recents_zh"
+        )
+        val alreadyActiveController = RootPolicyController("com.qingxiang.launcher", alreadyActiveShell)
+        assertEquals(false, alreadyActiveController.ensureLunarisRecentsLocalized().getOrNull())
+        assertEquals(1, alreadyActiveShell.executedCommands.size)
     }
 }
