@@ -11,6 +11,7 @@ import android.speech.tts.UtteranceProgressListener
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -26,6 +27,7 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 enum class TtsEngineStatus(val label: String) {
@@ -35,12 +37,24 @@ enum class TtsEngineStatus(val label: String) {
     UNAVAILABLE("系统未安装语音朗读引擎")
 }
 
+/**
+ * Low-overhead, fail-safe TTS engine wrapper:
+ * - Executes ALL Binder IPCs (`speak`, `stop`, `requestAudioFocus`, `setSpeechRate`) on a dedicated
+ *   serialized background dispatcher (`Dispatchers.IO.limitedParallelism(1)`) so the Main UI thread is NEVER blocked.
+ * - Supersedes rapid tap bursts via an atomic generation counter so neural TTS (Sherpa-ONNX) never piles up CPU load.
+ * - Auto-recovers once if Android's LMK kills the external TTS engine process (`TextToSpeech.ERROR`).
+ * - Guards AudioFocus against utterance races and leaks via `activeUtteranceId` + 15s watchdog.
+ * - Never blasts non-user TTS during an active voice/video call (`MODE_IN_CALL` / `MODE_IN_COMMUNICATION`).
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
 class TtsManager(private val context: Context) {
 
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val ttsDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + ttsDispatcher)
     private val stateMutex = Mutex()
     private val utteranceWaiters = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    private val speakGeneration = AtomicLong(0L)
 
     private val _engineStatus = MutableStateFlow(TtsEngineStatus.INITIALIZING)
     val engineStatus: StateFlow<TtsEngineStatus> = _engineStatus.asStateFlow()
@@ -50,12 +64,24 @@ class TtsManager(private val context: Context) {
     @Volatile
     private var readySignal: CompletableDeferred<Boolean> = CompletableDeferred()
     @Volatile
+    private var speakJob: Job? = null
+    @Volatile
     private var repeatJob: Job? = null
     @Volatile
+    private var focusWatchdogJob: Job? = null
+    @Volatile
     private var focusRequest: AudioFocusRequest? = null
+    @Volatile
+    private var activeUtteranceId: String? = null
+    @Volatile
+    private var lastAppliedSpeechRate: Float = Float.NaN
+    @Volatile
+    private var lastAppliedIncomingMode: Boolean? = null
 
-    init {
-        initializeEngine()
+    fun initializeAsync() {
+        scope.launch {
+            initializeEngine()
+        }
     }
 
     fun getDefaultEnginePackage(): String {
@@ -64,18 +90,20 @@ class TtsManager(private val context: Context) {
 
     @Synchronized
     fun reinitializeEngine(): CompletableDeferred<Boolean> {
-        stopAll()
+        stopAllInternalLocked()
         val oldSignal = readySignal
         if (!oldSignal.isCompleted) {
             oldSignal.complete(false)
         }
         val oldTts = tts
         tts = null
+        lastAppliedSpeechRate = Float.NaN
+        lastAppliedIncomingMode = null
         runCatching { oldTts?.shutdown() }
         return initializeEngine()
     }
 
-    suspend fun reinitializeAndAwaitReady(timeoutMs: Long = 4_500L): Boolean {
+    suspend fun reinitializeAndAwaitReady(timeoutMs: Long = 5_000L): Boolean {
         val signal = reinitializeEngine()
         return withTimeoutOrNull(timeoutMs) { signal.await() } == true
     }
@@ -110,6 +138,8 @@ class TtsManager(private val context: Context) {
 
                     if (ok) {
                         configureListener(engine)
+                        lastAppliedSpeechRate = Float.NaN
+                        lastAppliedIncomingMode = null
                         _engineStatus.value = TtsEngineStatus.READY
                         localSignal.complete(true)
                     } else {
@@ -135,61 +165,78 @@ class TtsManager(private val context: Context) {
             override fun onStart(utteranceId: String?) = Unit
 
             override fun onDone(utteranceId: String?) {
-                utteranceId?.let { utteranceWaiters.remove(it)?.complete(Unit) }
-                if (repeatJob?.isActive != true) {
-                    abandonAudioFocus()
-                }
+                handleUtteranceFinished(utteranceId)
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                handleUtteranceFinished(utteranceId)
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                utteranceId?.let { utteranceWaiters.remove(it)?.complete(Unit) }
-                if (repeatJob?.isActive != true) {
-                    abandonAudioFocus()
-                }
+                handleUtteranceFinished(utteranceId)
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
-                utteranceId?.let { utteranceWaiters.remove(it)?.complete(Unit) }
-                if (repeatJob?.isActive != true) {
-                    abandonAudioFocus()
-                }
+                handleUtteranceFinished(utteranceId)
             }
         })
     }
 
-    private suspend fun awaitEngineReady(timeoutMs: Long = 2_500L): Boolean {
+    private fun handleUtteranceFinished(utteranceId: String?) {
+        utteranceId?.let { utteranceWaiters.remove(it)?.complete(Unit) }
+        // Only abandon AudioFocus if this callback belongs to the CURRENT active utterance
+        if (utteranceId == null || utteranceId == activeUtteranceId) {
+            if (repeatJob?.isActive != true) {
+                abandonAudioFocus()
+            }
+        }
+    }
+
+    private suspend fun awaitEngineReady(timeoutMs: Long = 3_500L): Boolean {
         if (_engineStatus.value == TtsEngineStatus.READY && tts != null) return true
-        if (tts == null) initializeEngine()
-        return withTimeoutOrNull(timeoutMs) { readySignal.await() } == true
+        val sig = initializeEngine()
+        return withTimeoutOrNull(timeoutMs) { sig.await() } == true
+    }
+
+    private fun isInActiveVoiceOrVideoCall(): Boolean {
+        val mode = runCatching { audioManager.mode }.getOrDefault(AudioManager.MODE_NORMAL)
+        return mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION
     }
 
     fun speakImmediate(
         text: String,
         speechRate: Float = 0.9f,
-        isIncomingCall: Boolean = false
+        isIncomingCall: Boolean = false,
+        suppressDuringCall: Boolean = false
     ) {
         val normalized = normalizeForSpeech(text)
         if (normalized.isEmpty()) return
-        scope.launch {
+        val gen = speakGeneration.incrementAndGet()
+        speakJob?.cancel()
+        speakJob = scope.launch {
             if (isIncomingCall && audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT) {
                 return@launch
             }
-            if (!awaitEngineReady()) return@launch
+            if (suppressDuringCall && isInActiveVoiceOrVideoCall()) {
+                return@launch
+            }
+            if (!awaitEngineReady(timeoutMs = 3_500L)) return@launch
+            if (speakGeneration.get() != gen) return@launch
+
             stateMutex.withLock {
+                if (speakGeneration.get() != gen) return@withLock
                 stopRepeatOnlyLocked()
-                val engine = tts ?: return@withLock
-                val attrs = buildAudioAttributes(isIncomingCall)
-                requestAudioFocusLocked(attrs)
-                engine.setAudioAttributes(attrs)
-                engine.setSpeechRate(speechRate.coerceIn(0.6f, 1.5f))
-                val params = Bundle().apply {
-                    putInt(
-                        TextToSpeech.Engine.KEY_PARAM_STREAM,
-                        if (isIncomingCall) AudioManager.STREAM_RING else AudioManager.STREAM_MUSIC
-                    )
+                val uttId = "qx_${UUID.randomUUID()}"
+                val spoken = speakWithLmkRetryLocked(
+                    normalized = normalized,
+                    speechRate = speechRate,
+                    isIncomingCall = isIncomingCall,
+                    utteranceId = uttId
+                )
+                if (spoken) {
+                    scheduleFocusSafetyWatchdog(uttId, timeoutMs = 15_000L)
                 }
-                engine.speak(normalized, TextToSpeech.QUEUE_FLUSH, params, "qx_${UUID.randomUUID()}")
             }
         }
     }
@@ -206,36 +253,50 @@ class TtsManager(private val context: Context) {
     ) {
         val normalized = normalizeForSpeech(text)
         if (normalized.isEmpty()) return
+        val gen = speakGeneration.incrementAndGet()
+        speakJob?.cancel()
         scope.launch {
             if (audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT) {
                 return@launch
             }
-            if (!awaitEngineReady(timeoutMs = 3_000L)) return@launch
+            if (isInActiveVoiceOrVideoCall()) {
+                return@launch
+            }
+            // Generous 7s cold-start timeout for neural Sherpa-ONNX recovery after LMK kill
+            if (!awaitEngineReady(timeoutMs = 7_000L)) return@launch
+            if (speakGeneration.get() != gen) return@launch
 
             stateMutex.withLock {
+                if (speakGeneration.get() != gen) return@withLock
                 stopAllLocked()
                 val attrs = buildAudioAttributes(isIncomingCall = true)
                 requestAudioFocusLocked(attrs)
 
                 repeatJob = scope.launch {
                     try {
-                        val engine = tts ?: return@launch
-                        engine.setAudioAttributes(attrs)
-                        engine.setSpeechRate(speechRate.coerceIn(0.6f, 1.5f))
-                        val params = Bundle().apply {
-                            putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_RING)
-                        }
                         repeat(maxRepeats) { index ->
-                            if (!isActive) return@launch
+                            if (!isActive || speakGeneration.get() != gen) return@launch
+                            if (isInActiveVoiceOrVideoCall()) return@launch
                             val uttId = "qx_call_${UUID.randomUUID()}_$index"
                             val done = CompletableDeferred<Unit>()
                             utteranceWaiters[uttId] = done
-                            val rc = engine.speak(normalized, TextToSpeech.QUEUE_FLUSH, params, uttId)
-                            if (rc == TextToSpeech.SUCCESS) {
+                            activeUtteranceId = uttId
+
+                            val spoken = speakWithLmkRetryLocked(
+                                normalized = normalized,
+                                speechRate = speechRate,
+                                isIncomingCall = true,
+                                utteranceId = uttId,
+                                requestFocus = false
+                            )
+                            if (spoken) {
                                 withTimeoutOrNull(9_000L) { done.await() }
+                            } else {
+                                utteranceWaiters.remove(uttId)
+                                return@launch
                             }
                             utteranceWaiters.remove(uttId)
-                            if (!isActive) return@launch
+                            if (!isActive || speakGeneration.get() != gen) return@launch
                             delay(pauseAfterUtteranceMs)
                         }
                     } finally {
@@ -246,10 +307,90 @@ class TtsManager(private val context: Context) {
         }
     }
 
+    private suspend fun speakWithLmkRetryLocked(
+        normalized: String,
+        speechRate: Float,
+        isIncomingCall: Boolean,
+        utteranceId: String,
+        requestFocus: Boolean = true
+    ): Boolean {
+        val clampedRate = speechRate.coerceIn(0.6f, 1.5f)
+        val attrs = buildAudioAttributes(isIncomingCall)
+        if (requestFocus) {
+            requestAudioFocusLocked(attrs)
+        }
+        val params = Bundle().apply {
+            putInt(
+                TextToSpeech.Engine.KEY_PARAM_STREAM,
+                if (isIncomingCall) AudioManager.STREAM_RING else AudioManager.STREAM_MUSIC
+            )
+        }
+
+        fun trySpeak(engine: TextToSpeech): Int {
+            if (lastAppliedIncomingMode != isIncomingCall) {
+                engine.setAudioAttributes(attrs)
+                lastAppliedIncomingMode = isIncomingCall
+            }
+            if (lastAppliedSpeechRate != clampedRate) {
+                engine.setSpeechRate(clampedRate)
+                lastAppliedSpeechRate = clampedRate
+            }
+            activeUtteranceId = utteranceId
+            return runCatching {
+                engine.speak(normalized, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+            }.getOrDefault(TextToSpeech.ERROR)
+        }
+
+        val engine = tts
+        if (engine != null && trySpeak(engine) == TextToSpeech.SUCCESS) {
+            return true
+        }
+
+        // External TTS service (e.g., Sherpa-ONNX) may have been killed by Android LMK: auto-recover once
+        val recovered = reinitializeAndAwaitReady(timeoutMs = 6_000L)
+        val freshEngine = tts
+        if (recovered && freshEngine != null && trySpeak(freshEngine) == TextToSpeech.SUCCESS) {
+            return true
+        }
+
+        if (requestFocus) {
+            abandonAudioFocus()
+        }
+        return false
+    }
+
+    private fun scheduleFocusSafetyWatchdog(utteranceId: String, timeoutMs: Long) {
+        focusWatchdogJob?.cancel()
+        focusWatchdogJob = scope.launch {
+            delay(timeoutMs)
+            if (activeUtteranceId == utteranceId && repeatJob?.isActive != true) {
+                abandonAudioFocus()
+            }
+        }
+    }
+
     fun stopAll() {
-        // Immediate synchronous stop for zero latency when elder answers a call
+        speakGeneration.incrementAndGet()
+        speakJob?.cancel()
+        speakJob = null
         repeatJob?.cancel()
         repeatJob = null
+        focusWatchdogJob?.cancel()
+        focusWatchdogJob = null
+        utteranceWaiters.values.forEach { it.complete(Unit) }
+        utteranceWaiters.clear()
+        // Dispatch Binder stop() off Main thread so call-answer UI never stalls
+        scope.launch {
+            stopAllInternalLocked()
+        }
+    }
+
+    private fun stopAllInternalLocked() {
+        repeatJob?.cancel()
+        repeatJob = null
+        focusWatchdogJob?.cancel()
+        focusWatchdogJob = null
+        activeUtteranceId = null
         utteranceWaiters.values.forEach { it.complete(Unit) }
         utteranceWaiters.clear()
         runCatching { tts?.stop() }
@@ -265,6 +406,9 @@ class TtsManager(private val context: Context) {
 
     private fun stopAllLocked() {
         stopRepeatOnlyLocked()
+        focusWatchdogJob?.cancel()
+        focusWatchdogJob = null
+        activeUtteranceId = null
         runCatching { tts?.stop() }
         abandonAudioFocus()
     }

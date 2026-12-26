@@ -29,6 +29,14 @@ class WeChatCallNotificationListener : NotificationListenerService() {
             ?.onWeChatNotificationRemoved(removed.key)
     }
 
+    override fun onListenerDisconnected() {
+        // Clear any stale notification key so Accessibility fallback is never permanently suppressed
+        (applicationContext as? QingxiangApp)
+            ?.incomingCallCoordinator
+            ?.stopWeChatAnnouncement()
+        super.onListenerDisconnected()
+    }
+
     companion object {
         const val WECHAT_PACKAGE = "com.tencent.mm"
     }

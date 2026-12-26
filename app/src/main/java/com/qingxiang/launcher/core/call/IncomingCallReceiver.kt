@@ -8,6 +8,11 @@ import android.content.pm.PackageManager
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import com.qingxiang.launcher.QingxiangApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class IncomingCallReceiver : BroadcastReceiver() {
 
@@ -28,18 +33,29 @@ class IncomingCallReceiver : BroadcastReceiver() {
                     Manifest.permission.READ_CALL_LOG
                 ) == PackageManager.PERMISSION_GRANTED
 
-                // On Android 9+, RINGING broadcasts twice when READ_CALL_LOG is granted:
-                // 1st without EXTRA_INCOMING_NUMBER, 2nd milliseconds later WITH the number.
-                // Skip the first empty broadcast so family calls are never mislabeled as unknown.
                 @Suppress("DEPRECATION")
                 val hasNumberExtra = intent.hasExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
-                if (hasCallLogPerm && !hasNumberExtra) {
-                    return
-                }
-
                 @Suppress("DEPRECATION")
                 val incomingNumber = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
-                app.incomingCallCoordinator.onPhoneRinging(incomingNumber)
+
+                // Hold a bounded 4s goAsync() lease so Android 14-16 App Freezer cannot freeze the
+                // process mid-DB lookup before TTS starts speaking. When READ_CALL_LOG is granted
+                // and the 1st broadcast omits EXTRA_INCOMING_NUMBER, defer 350ms so private/withheld
+                // numbers still get announced if no 2nd broadcast arrives.
+                val pending = goAsync()
+                val deferForSecondBroadcast = hasCallLogPerm && !hasNumberExtra
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    try {
+                        withTimeoutOrNull(4_000L) {
+                            app.incomingCallCoordinator.onPhoneRingingSuspend(
+                                incomingNumber = incomingNumber,
+                                initialDelayMs = if (deferForSecondBroadcast) 350L else 0L
+                            )
+                        }
+                    } finally {
+                        runCatching { pending.finish() }
+                    }
+                }
             }
         }
     }

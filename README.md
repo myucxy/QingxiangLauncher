@@ -2,7 +2,7 @@
 
 面向中国家庭长辈的**纯本地、零广告、防误触、防非法安装**安卓适老化桌面与三级安全守护应用。
 
-> 正式版 APK 下载与校验摘要请前往 [GitHub Releases](https://github.com/myucxy/QingxiangLauncher/releases)（最新正式版：`v1.2.1`，提供 **3.7 MB 标准轻量版** 与 **148.8 MB 内置离线中文语音版** 双版本）。
+> 正式版 APK 下载与校验摘要请前往 [GitHub Releases](https://github.com/myucxy/QingxiangLauncher/releases)（最新正式版：`v1.2.2`，提供 **3.8 MB 标准轻量版** 与 **148.8 MB 内置离线中文语音版** 双版本）。
 
 ---
 

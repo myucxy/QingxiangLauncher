@@ -226,5 +226,85 @@ class GuardRuleEngineTest {
             isWeChatAutomationActive = false
         )
         assertEquals("custom_popup_1", (decision as GuardDecision.ClickNode).ruleId)
+
+        // Custom rules MUST pause during Maintenance Mode so guardian troubleshooting is never interfered with
+        assertEquals(
+            GuardDecision.Allow,
+            engine.evaluate(
+                screen = screen,
+                settings = defaultSettings.copy(customGuardRulesJson = customJson),
+                isMaintenanceMode = true,
+                isWeChatAutomationActive = false
+            )
+        )
+    }
+
+    @Test
+    fun `does not false-block Uninstall or Installed apps in Settings, WeChat chats, Emergency, or PermissionController`() {
+        // Bare substring "Install" previously matched "Uninstall" / "Installed apps"!
+        val settingsUninstall = UiScreenSnapshot(
+            packageName = "com.android.settings",
+            nodes = listOf(
+                UiNodeSnapshot(id = 1, text = "Installed apps"),
+                UiNodeSnapshot(id = 2, text = "Uninstall", clickable = true),
+                UiNodeSnapshot(id = 3, text = "Cancel", clickable = true)
+            )
+        )
+        assertEquals(
+            GuardDecision.Allow,
+            engine.evaluate(settingsUninstall, defaultSettings, isMaintenanceMode = false, isWeChatAutomationActive = false)
+        )
+
+        // WeChat chat mentioning APK or "立即下载" must NEVER be closed or Back-ed out
+        val wechatChat = UiScreenSnapshot(
+            packageName = "com.tencent.mm",
+            nodes = listOf(
+                UiNodeSnapshot(id = 1, text = "这是体检报告.apk"),
+                UiNodeSnapshot(id = 2, text = "立即下载"),
+                UiNodeSnapshot(id = 3, text = "取消", clickable = true)
+            )
+        )
+        assertEquals(
+            GuardDecision.Allow,
+            engine.evaluate(wechatChat, defaultSettings, isMaintenanceMode = false, isWeChatAutomationActive = false)
+        )
+
+        // Emergency app and PermissionController are strictly protected from interference
+        val emergencyScreen = UiScreenSnapshot(
+            packageName = "com.android.emergency",
+            nodes = listOf(
+                UiNodeSnapshot(id = 1, text = "紧急联系人"),
+                UiNodeSnapshot(id = 2, text = "跳过", clickable = true)
+            )
+        )
+        assertEquals(
+            GuardDecision.Allow,
+            engine.evaluate(emergencyScreen, defaultSettings, isMaintenanceMode = false, isWeChatAutomationActive = false)
+        )
+
+        val permDialog = UiScreenSnapshot(
+            packageName = "com.google.android.permissioncontroller",
+            nodes = listOf(
+                UiNodeSnapshot(id = 1, text = "要允许微信拨打电话吗？"),
+                UiNodeSnapshot(id = 2, text = "仅在使用时允许", clickable = true),
+                UiNodeSnapshot(id = 3, text = "取消", clickable = true)
+            )
+        )
+        assertEquals(
+            GuardDecision.Allow,
+            engine.evaluate(permDialog, defaultSettings, isMaintenanceMode = false, isWeChatAutomationActive = false)
+        )
+
+        // Exact "Install" inside strict AOSP PackageInstaller MUST still be blocked
+        val aospInstallerEn = UiScreenSnapshot(
+            packageName = "com.android.packageinstaller",
+            nodes = listOf(
+                UiNodeSnapshot(id = 1, text = "Install", clickable = true),
+                UiNodeSnapshot(id = 2, text = "Cancel", clickable = true)
+            )
+        )
+        val blocked = engine.evaluate(aospInstallerEn, defaultSettings, isMaintenanceMode = false, isWeChatAutomationActive = false)
+        assertTrue(blocked is GuardDecision.ClickNode)
+        assertEquals(2, (blocked as GuardDecision.ClickNode).nodeId)
     }
 }

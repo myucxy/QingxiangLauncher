@@ -1,5 +1,6 @@
 package com.qingxiang.launcher.core.call
 
+import com.qingxiang.launcher.core.accessibility.QingxiangAccessibilityService
 import com.qingxiang.launcher.core.tts.NightDndPolicy
 import com.qingxiang.launcher.core.tts.TtsManager
 import com.qingxiang.launcher.data.db.FamilyContactDao
@@ -8,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.concurrent.atomic.AtomicLong
@@ -35,12 +37,32 @@ class IncomingCallCoordinator(
     @Volatile
     private var activeWeChatNotificationKey: String? = null
     @Volatile
+    private var activeWeChatNotificationSetAtMs: Long = 0L
+    @Volatile
     private var lastWeChatAnnounceEpochMs: Long = 0L
 
     fun onPhoneRinging(incomingNumber: String?) {
+        scope.launch {
+            onPhoneRingingSuspend(incomingNumber, initialDelayMs = 0L)
+        }
+    }
+
+    /**
+     * Suspends until caller name lookup & TTS dispatch complete (bounded inside IncomingCallReceiver's goAsync).
+     * Immediately cancels any in-flight WeChat call automation so synthetic taps can NEVER hit InCallUI.
+     */
+    suspend fun onPhoneRingingSuspend(incomingNumber: String?, initialDelayMs: Long = 0L) {
+        // Safety first: abort any outgoing WeChat tap automation immediately when a real call rings
+        QingxiangAccessibilityService.instance?.cancelActiveWeChatCall()
+        QingxiangAccessibilityService.dismissWeChatCallFeedback()
+
         val gen = phoneSessionGen.incrementAndGet()
         phoneLookupJob?.cancel()
-        phoneLookupJob = scope.launch {
+        val job = scope.launch {
+            if (initialDelayMs > 0L) {
+                delay(initialDelayMs)
+                if (phoneSessionGen.get() != gen) return@launch
+            }
             val settings = settingsRepository.getCurrent()
             val ttsPrefs = settings.tts
             if (!ttsPrefs.masterEnabled || !ttsPrefs.speakPhoneIncoming) return@launch
@@ -65,6 +87,8 @@ class IncomingCallCoordinator(
                 speechRate = ttsPrefs.speechRate
             )
         }
+        phoneLookupJob = job
+        job.join()
     }
 
     fun onPhoneAnsweredOrIdle() {
@@ -93,6 +117,7 @@ class IncomingCallCoordinator(
         }
 
         activeWeChatNotificationKey = notificationKey
+        activeWeChatNotificationSetAtMs = System.currentTimeMillis()
         triggerWeChatAnnouncement(title, text, fromNotificationListener = true)
     }
 
@@ -104,6 +129,10 @@ class IncomingCallCoordinator(
 
     fun onWeChatIncomingScreenDetected(candidateTitle: String?, combinedText: String) {
         val now = System.currentTimeMillis()
+        // Auto-expire stale notification key after 90s in case listener missed removal
+        if (activeWeChatNotificationKey != null && (now - activeWeChatNotificationSetAtMs) > 90_000L) {
+            activeWeChatNotificationKey = null
+        }
         // Dedup: if NotificationListener already announced within the last 12 seconds, do not interrupt it
         if (activeWeChatNotificationKey != null || (now - lastWeChatAnnounceEpochMs) < 12_000L) {
             return
@@ -122,6 +151,7 @@ class IncomingCallCoordinator(
         weChatLookupJob?.cancel()
         weChatLookupJob = null
         activeWeChatNotificationKey = null
+        activeWeChatNotificationSetAtMs = 0L
         ttsManager.stopAll()
     }
 

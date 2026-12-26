@@ -30,9 +30,11 @@ import com.qingxiang.launcher.data.db.CallActionType
 import com.qingxiang.launcher.data.db.FamilyContactEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,12 +62,21 @@ sealed interface WeChatCallUiState {
  * 2. Multi-vendor installer, deceptive download popup, and splash ad blocking
  * 3. Fallback detection for full-screen WeChat incoming call UI voice announcement
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class QingxiangAccessibilityService : AccessibilityService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val evalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val guardEngine = GuardRuleEngine()
     private val logThrottleMap = ConcurrentHashMap<String, Long>()
+    private val pendingEvalChannel = Channel<PendingEvalEvent>(Channel.CONFLATED)
+
+    private data class PendingEvalEvent(
+        val pkg: String,
+        val className: String,
+        val timestampMs: Long
+    )
 
     @Volatile
     private var stateMachine: WeChatCallStateMachine = WeChatCallStateMachine()
@@ -84,6 +95,10 @@ class QingxiangAccessibilityService : AccessibilityService() {
     @Volatile
     private var lastTraverseTimeMs: Long = 0L
     @Volatile
+    private var lastWindowStateKey: String = ""
+    @Volatile
+    private var lastWindowStateMs: Long = 0L
+    @Volatile
     private var weChatIncomingScreenVisible: Boolean = false
     @Volatile
     private var weChatEmptyRootCount: Int = 0
@@ -91,6 +106,13 @@ class QingxiangAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        evalScope.launch {
+            for (item in pendingEvalChannel) {
+                runCatching {
+                    evaluateCurrentRootWindow(item.pkg, item.className, item.timestampMs)
+                }
+            }
+        }
         scope.launch {
             (applicationContext as? QingxiangApp)?.guardCoordinator?.refreshStatus(probeRoot = false)
         }
@@ -101,17 +123,53 @@ class QingxiangAccessibilityService : AccessibilityService() {
         val pkg = evt.packageName?.toString().orEmpty()
         if (pkg.isBlank()) return
 
-        val now = System.currentTimeMillis()
         val isWeChatActive = isWeChatAutomationRunning()
+        // Ultra-fast O(1) bail-out on Main thread BEFORE any Binder IPC or background dispatch
+        if (!isWeChatActive) {
+            if (pkg == packageName || pkg in GuardRuleEngine.NEVER_INTERFERE_PACKAGES) {
+                if (weChatIncomingScreenVisible) {
+                    weChatIncomingScreenVisible = false
+                    (applicationContext as? QingxiangApp)?.incomingCallCoordinator?.onWeChatIncomingScreenDismissed()
+                }
+                return
+            }
+            val app = applicationContext as? QingxiangApp ?: return
+            if (!app.cachedSettingsLoaded) return
+            val settings = app.cachedSettings
+            val guard = settings.guard
+            val nowCheck = System.currentTimeMillis()
+            val isMaintenance = guard.isInMaintenance(nowCheck)
+            val needsWeChatIncoming = pkg == WECHAT_PACKAGE &&
+                settings.tts.masterEnabled &&
+                settings.tts.speakWeChatIncoming
+            val needsGuardScan = when {
+                pkg == WECHAT_PACKAGE -> false
+                isMaintenance -> guard.accessibilitySkipAds
+                else -> guard.accessibilityBlockInstaller ||
+                    guard.accessibilityBlockDownloadPopup ||
+                    guard.accessibilitySkipAds ||
+                    guard.customGuardRulesJson.isNotBlank()
+            }
+            if (!needsWeChatIncoming && !needsGuardScan) return
+        }
 
-        // Properly throttle frequent content-changed events to protect battery and main thread
+        val now = System.currentTimeMillis()
+        val className = evt.className?.toString().orEmpty()
+
+        // Throttle content-changed & burst window-state-changed events to eliminate app-launch CPU/Binder overhead
         if (evt.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-            val minGapMs = if (isWeChatActive) 160L else 260L
+            val minGapMs = if (isWeChatActive) 180L else 550L
             if (now - lastTraverseTimeMs < minGapMs) return
+        } else if (evt.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !isWeChatActive) {
+            val key = "$pkg|$className"
+            if (key == lastWindowStateKey && (now - lastWindowStateMs) < 120L) return
+            lastWindowStateKey = key
+            lastWindowStateMs = now
         }
         lastTraverseTimeMs = now
 
-        evaluateCurrentRootWindow(pkg, evt.className?.toString().orEmpty(), now)
+        // Offload AccessibilityNodeInfo tree traversal off the Main UI Thread (CONFLATED drops stale backlog)
+        pendingEvalChannel.trySend(PendingEvalEvent(pkg, className, now))
     }
 
     private fun evaluateCurrentRootWindow(
@@ -167,10 +225,15 @@ class QingxiangAccessibilityService : AccessibilityService() {
      * populated windows when rootInActiveWindow is empty during transitions.
      */
     private fun findBestRootForPackage(targetPkg: String): AccessibilityNodeInfo? {
-        val activeRoot = rootInActiveWindow
+        val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
         if (activeRoot != null && activeRoot.childCount > 0 &&
             (targetPkg.isBlank() || activeRoot.packageName?.toString() == targetPkg)
         ) {
+            return activeRoot
+        }
+
+        // Only perform multi-window Binder scan during active WeChat call automation
+        if (!isWeChatAutomationRunning()) {
             return activeRoot
         }
 
@@ -637,7 +700,11 @@ class QingxiangAccessibilityService : AccessibilityService() {
             statusText = "正在定位微信视频通话按钮..."
         )
         delay(620L)
-        if (!isWeChatAutomationRunning() || !isWeChatStillForeground(ruleConfig.wechatPackage)) return
+        if (!isWeChatAutomationRunning()) return
+        if (!isWeChatStillForeground(ruleConfig.wechatPackage)) {
+            withContext(Dispatchers.Main.immediate) { cancelActiveWeChatCall() }
+            return
+        }
 
         var panelShot = WeChatVisualCallAndroidHelper.captureScreenFrame(this)
         if (panelShot == null) {
@@ -702,7 +769,11 @@ class QingxiangAccessibilityService : AccessibilityService() {
             statusText = "正在确认发起${req.callType.label}..."
         )
         delay(520L)
-        if (!isWeChatAutomationRunning() || !isWeChatStillForeground(ruleConfig.wechatPackage)) return
+        if (!isWeChatAutomationRunning()) return
+        if (!isWeChatStillForeground(ruleConfig.wechatPackage)) {
+            withContext(Dispatchers.Main.immediate) { cancelActiveWeChatCall() }
+            return
+        }
 
         var sheetShot = WeChatVisualCallAndroidHelper.captureScreenFrame(this)
         if (sheetShot == null) {
@@ -840,7 +911,7 @@ class QingxiangAccessibilityService : AccessibilityService() {
                     text = node.text?.toString().orEmpty(),
                     contentDescription = node.contentDescription?.toString().orEmpty(),
                     className = node.className?.toString().orEmpty(),
-                    viewIdResourceName = node.viewIdResourceName.orEmpty(),
+                    viewIdResourceName = "",
                     clickable = node.isClickable,
                     editable = node.isEditable
                 )
@@ -906,10 +977,12 @@ class QingxiangAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        callWatchdogJob?.cancel()
-        visualFallbackJob?.cancel()
+        // Always reset static dialing overlay state so HomeScreen can never remain permanently blocked
+        cancelActiveWeChatCall()
+        pendingEvalChannel.close()
         if (instance === this) instance = null
         scope.cancel()
+        evalScope.cancel()
         mainScope.cancel()
         super.onDestroy()
     }

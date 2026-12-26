@@ -10,6 +10,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -85,6 +87,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -151,7 +154,7 @@ private val AdminCardShape = RoundedCornerShape(14.dp)
 private val AdminRowShape = RoundedCornerShape(10.dp)
 private val CompactButtonPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun AdminScreen(
     settings: LauncherSettings,
@@ -225,6 +228,8 @@ fun AdminScreen(
     onShowMessage: (String) -> Unit
 ) {
     // Neutralizes Android's 1.3x senior system font scale inside Guardian Admin Console
+    // and disables Android 12+ stretch overscroll effect for crisp, zero-jitter scrolling.
+    CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
     AdminCompactTheme(themeMode = settings.themeMode) {
         var selectedTab by remember { mutableIntStateOf(0) }
         var editingContact by remember { mutableStateOf<FamilyContactEntity?>(null) }
@@ -435,6 +440,7 @@ fun AdminScreen(
                 }
             )
         }
+    }
     }
 }
 

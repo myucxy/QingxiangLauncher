@@ -2,6 +2,7 @@ package com.qingxiang.launcher.ui
 
 import android.app.Application
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
@@ -115,6 +116,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val ttsActionMutex = Mutex()
     private val ttsRefreshMutex = Mutex()
     private var hasInitialTtsStatusRefresh = false
+    private var lastGuardRefreshElapsedMs: Long = 0L
 
     init {
         // Reactive maintenance countdown: sleeps completely (0% CPU) when maintenance mode is inactive
@@ -140,11 +142,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
         }
 
-        // Preload pinned app icons asynchronously off the main thread
+        // Preload pinned app icons asynchronously off the main thread and prune unpinned icons
         viewModelScope.launch {
             pinnedApps.collect { apps ->
-                val missing = apps.map { it.packageName }.filterNot { it in _appIcons.value }
-                if (missing.isEmpty()) return@collect
+                val activePkgs = apps.mapTo(HashSet(apps.size)) { it.packageName }
+                val prunedCurrent = _appIcons.value.filterKeys { it in activePkgs }
+                val missing = apps.map { it.packageName }.filterNot { it in prunedCurrent }
+                if (missing.isEmpty()) {
+                    if (prunedCurrent.size != _appIcons.value.size) {
+                        _appIcons.value = prunedCurrent
+                    }
+                    return@collect
+                }
                 val loaded = withContext(Dispatchers.IO) {
                     buildMap {
                         for (pkg in missing) {
@@ -154,9 +163,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                if (loaded.isNotEmpty()) {
-                    _appIcons.value = _appIcons.value + loaded
-                }
+                _appIcons.value = prunedCurrent + loaded
             }
         }
 
@@ -195,8 +202,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshGuardStatus(probeRoot: Boolean = false) {
+        lastGuardRefreshElapsedMs = SystemClock.elapsedRealtime()
         viewModelScope.launch {
             app.guardCoordinator.refreshStatus(probeRoot = probeRoot)
+        }
+    }
+
+    fun refreshGuardStatusIfStale(minIntervalMs: Long = 5_000L) {
+        val now = SystemClock.elapsedRealtime()
+        if (lastGuardRefreshElapsedMs > 0L && (now - lastGuardRefreshElapsedMs) < minIntervalMs) {
+            return
+        }
+        refreshGuardStatus(probeRoot = false)
+    }
+
+    fun openPhoneDialer() {
+        if (!app.phoneDialer.openDialerPad()) {
+            emitMessage("无法打开系统拨号盘")
+        }
+    }
+
+    fun dialEmergencyNumber(number: String) {
+        if (!app.phoneDialer.placeCall(number)) {
+            emitMessage("无法打开紧急拨号：$number")
         }
     }
 
@@ -209,7 +237,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!tts.masterEnabled || !tts.speakTimeOnTap) return
         val lunar = TtsManager.formatLunarDate()
         val spoken = TtsManager.formatCurrentTimeAnnouncement(lunarDateText = lunar)
-        app.ttsManager.speakImmediate(spoken, tts.speechRate)
+        app.ttsManager.speakImmediate(spoken, tts.speechRate, suppressDuringCall = true)
     }
 
     fun speakLowBatteryAlert(batteryPct: Int) {
@@ -217,7 +245,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!tts.masterEnabled) return
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         if (NightDndPolicy.isInNightDnd(hour, tts)) return
-        app.ttsManager.speakImmediate("手机电量只剩百分之${batteryPct}，请及时充电", tts.speechRate)
+        app.ttsManager.speakImmediate(
+            text = "手机电量只剩百分之${batteryPct}，请及时充电",
+            speechRate = tts.speechRate,
+            suppressDuringCall = true
+        )
     }
 
     fun testTts(sampleText: String) {

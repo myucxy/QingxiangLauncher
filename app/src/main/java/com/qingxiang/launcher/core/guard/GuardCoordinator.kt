@@ -20,12 +20,14 @@ import com.qingxiang.launcher.core.guard.root.RootPolicyController
 import com.qingxiang.launcher.core.rom.LunarisSystemBackup
 import com.qingxiang.launcher.core.rom.RomHelper
 import com.qingxiang.launcher.data.prefs.SettingsRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 enum class PrivilegeTier(val label: String) {
     ROOT("Root 超级防护"),
@@ -82,8 +84,10 @@ class GuardCoordinator(
     private var lastAutoHealElapsedMs: Long = 0L
     @Volatile
     private var lastSimGuardElapsedMs: Long = 0L
+    private var zombieRebindCount: Int = 0
+    private var zombieRebindWindowStartMs: Long = 0L
 
-    suspend fun refreshStatus(probeRoot: Boolean = false): GuardStatusSnapshot {
+    suspend fun refreshStatus(probeRoot: Boolean = false): GuardStatusSnapshot = withContext(Dispatchers.IO) {
         val currentSettings = settingsRepository.getCurrent()
         val now = System.currentTimeMillis()
         val prev = _status.value
@@ -95,6 +99,7 @@ class GuardCoordinator(
             settingsRepository.updateGuardSettings { it.copy(rootPreviouslyGranted = true) }
         }
 
+        val isDeviceOwner = dpcController.isDeviceOwner()
         if (isRoot && currentSettings.isSetupCompleted &&
             !currentSettings.guard.isInMaintenance(now)
         ) {
@@ -111,9 +116,10 @@ class GuardCoordinator(
                     forceApply = false
                 )
             }
-        } else if (!currentSettings.guard.isInMaintenance(now) &&
+        } else if (currentSettings.isSetupCompleted &&
+            !currentSettings.guard.isInMaintenance(now) &&
             currentSettings.guard.keepMobileDataOff &&
-            dpcController.isDeviceOwner()
+            isDeviceOwner
         ) {
             dpcController.setMobileNetworkConfigLocked(true)
         }
@@ -123,17 +129,17 @@ class GuardCoordinator(
             accessibilityServiceRunning = QingxiangAccessibilityService.instance != null,
             notificationListenerEnabled = isNotificationListenerEnabled(),
             isDefaultHome = isDefaultHomeLauncher(),
-            isDeviceOwner = dpcController.isDeviceOwner(),
+            isDeviceOwner = isDeviceOwner,
             isRootAvailable = isRoot,
             rootProbed = rootProbed,
             isInMaintenance = currentSettings.guard.isInMaintenance(now),
             maintenanceRemainingSeconds = currentSettings.guard.remainingMaintenanceSeconds(now)
         )
         _status.value = snapshot
-        return snapshot
+        snapshot
     }
 
-    suspend fun enterMaintenanceMode(durationMinutes: Int): Result<String> {
+    suspend fun enterMaintenanceMode(durationMinutes: Int): Result<String> = withContext(Dispatchers.IO) {
         val safeMinutes = durationMinutes.coerceIn(1, 60)
         val durationMs = safeMinutes * 60_000L
         val untilEpochMs = System.currentTimeMillis() + durationMs
@@ -143,6 +149,8 @@ class GuardCoordinator(
 
         if (dpcController.isDeviceOwner()) {
             dpcController.setMaintenanceInstallUnlocked(true)
+            // Temporarily unlock mobile network config during maintenance in case Wi-Fi is down
+            dpcController.setMobileNetworkConfigLocked(false)
         }
 
         // Temporarily unfreeze Root-frozen stores/installers if guardian needs them during maintenance
@@ -163,18 +171,29 @@ class GuardCoordinator(
         }
         MaintenanceRelockWorker.scheduleRelock(context, durationMs)
         refreshStatus(probeRoot = false)
-        return Result.success("已开启 $safeMinutes 分钟维护模式，到期自动重新锁死安装权限")
+        Result.success("已开启 $safeMinutes 分钟维护模式，到期自动重新锁死安装权限")
     }
 
-    suspend fun exitMaintenanceModeAndRelock(): Result<String> {
-        val currentGuard = settingsRepository.getCurrent().guard
+    suspend fun exitMaintenanceModeAndRelock(): Result<String> = withContext(Dispatchers.IO) {
+        val current = settingsRepository.getCurrent()
+        val currentGuard = current.guard
         val toRefreeze = currentGuard.maintenanceTempUnfrozenPackages
+        val isRoot = if (toRefreeze.isNotEmpty() || currentGuard.keepMobileDataOff) {
+            rootController.isRootAvailable()
+        } else {
+            _status.value.isRootAvailable
+        }
 
         if (dpcController.isDeviceOwner()) {
             dpcController.setMaintenanceInstallUnlocked(false)
+            val lunarisAntiLostActive =
+                LunarisSystemBackup.fromJsonOrNull(currentGuard.lunarisBackupJson)?.dpcAntiLostApplied == true
+            if (current.isSetupCompleted && (currentGuard.keepMobileDataOff || lunarisAntiLostActive)) {
+                dpcController.setMobileNetworkConfigLocked(true)
+            }
         }
 
-        if (toRefreeze.isNotEmpty() && rootController.isRootAvailable()) {
+        if (toRefreeze.isNotEmpty() && isRoot) {
             for (pkg in toRefreeze) {
                 rootController.freezePackage(pkg)
             }
@@ -186,16 +205,19 @@ class GuardCoordinator(
                 maintenanceTempUnfrozenPackages = emptySet()
             )
         }
+        if (current.isSetupCompleted && currentGuard.keepMobileDataOff) {
+            enforceMobileDataOffLocked(isRootAvailable = isRoot, forceApply = true)
+        }
         MaintenanceRelockWorker.cancelRelock(context)
         refreshStatus(probeRoot = false)
-        return Result.success("已结束维护模式并恢复全面防护")
+        Result.success("已结束维护模式并恢复全面防护")
     }
 
     /**
      * Reconciles persisted maintenance timestamp and auto-heals Root / DPC guards
      * after app cold start, package update, phone reboot, or periodic watchdog check.
      */
-    suspend fun reconcileMaintenanceState() {
+    suspend fun reconcileMaintenanceState() = withContext(Dispatchers.IO) {
         val current = settingsRepository.getCurrent()
         val guard = current.guard
         val now = System.currentTimeMillis()
@@ -211,7 +233,7 @@ class GuardCoordinator(
             }
         } else {
             isInActiveMaintenance = false
-            if (dpcController.isDeviceOwner()) {
+            if (current.isSetupCompleted && dpcController.isDeviceOwner()) {
                 dpcController.applyHardLockdown()
             }
         }
@@ -232,7 +254,7 @@ class GuardCoordinator(
                 rootController.ensureLunarisRecentsLocalized()
             }
         }
-        if (guard.keepMobileDataOff && !isInActiveMaintenance) {
+        if (current.isSetupCompleted && guard.keepMobileDataOff && !isInActiveMaintenance) {
             enforceMobileDataOffLocked(
                 isRootAvailable = isRoot,
                 forceApply = true
@@ -250,14 +272,16 @@ class GuardCoordinator(
      * or a cellular network attempts to come online. Ensures newly assigned SIM subscription IDs
      * cannot silently re-enable mobile data after initial no-SIM setup.
      */
-    suspend fun onSimOrCellularStateChanged() {
+    suspend fun onSimOrCellularStateChanged() = withContext(Dispatchers.IO) {
         val current = settingsRepository.getCurrent()
         val guard = current.guard
-        if (!guard.keepMobileDataOff || guard.isInMaintenance()) return
+        if (!current.isSetupCompleted || !guard.keepMobileDataOff || guard.isInMaintenance()) {
+            return@withContext
+        }
 
         val nowElapsed = SystemClock.elapsedRealtime()
         if (lastSimGuardElapsedMs > 0L && (nowElapsed - lastSimGuardElapsedMs) < 1_500L) {
-            return
+            return@withContext
         }
         lastSimGuardElapsedMs = nowElapsed
 
@@ -274,8 +298,11 @@ class GuardCoordinator(
         // Immediate pass + 2.5s follow-up pass to catch late CarrierConfig/DataNetworkController activation
         enforceMobileDataOffLocked(isRootAvailable = isRoot, forceApply = true)
         delay(2_500L)
-        val refreshed = settingsRepository.getCurrent().guard
-        if (refreshed.keepMobileDataOff && !refreshed.isInMaintenance()) {
+        val refreshed = settingsRepository.getCurrent()
+        if (refreshed.isSetupCompleted &&
+            refreshed.guard.keepMobileDataOff &&
+            !refreshed.guard.isInMaintenance()
+        ) {
             enforceMobileDataOffLocked(isRootAvailable = isRoot, forceApply = isMobileDataSettingEnabled())
         }
     }
@@ -367,8 +394,23 @@ class GuardCoordinator(
             val nowElapsed = SystemClock.elapsedRealtime()
             val a11ySetting = isAccessibilitySettingEnabled()
             val a11yRunning = QingxiangAccessibilityService.instance != null
-            val isZombie = a11ySetting && !a11yRunning && allowZombieRebind &&
+            if (a11yRunning) {
+                zombieRebindCount = 0
+                zombieRebindWindowStartMs = 0L
+            }
+            val rawZombie = a11ySetting && !a11yRunning && allowZombieRebind &&
                 (nowElapsed - processStartedElapsedMs > 6_000L)
+            val canAttemptZombieRebind = if (rawZombie) {
+                if (zombieRebindWindowStartMs == 0L || (nowElapsed - zombieRebindWindowStartMs) > 3_600_000L) {
+                    zombieRebindWindowStartMs = nowElapsed
+                    zombieRebindCount = 0
+                }
+                zombieRebindCount < 2
+            } else {
+                false
+            }
+            val isZombie = rawZombie && canAttemptZombieRebind
+
             val notifOk = isNotificationListenerEnabled()
             val homeOk = isDefaultHomeLauncher()
             val batteryOk = RomHelper.isIgnoringBatteryOptimizations(context)
@@ -384,6 +426,9 @@ class GuardCoordinator(
             lastAutoHealElapsedMs = nowElapsed
 
             if (needsPermissionHeal) {
+                if (isZombie) {
+                    zombieRebindCount++
+                }
                 rootController.applySelfProtectionAndKeepAlive(rebindZombieAccessibility = isZombie)
             }
             for (pkg in reapplyFrozenPackages) {

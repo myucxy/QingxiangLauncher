@@ -13,6 +13,7 @@ data class FormattedClock(
 )
 
 sealed interface HomePageItem {
+    val pageKey: String
     val sectionTitle: String
     val pageIndexInSection: Int
     val totalPagesInSection: Int
@@ -22,6 +23,7 @@ sealed interface HomePageItem {
         override val pageIndexInSection: Int,
         override val totalPagesInSection: Int
     ) : HomePageItem {
+        override val pageKey: String get() = "contacts_$pageIndexInSection"
         override val sectionTitle: String = "亲友通话"
     }
 
@@ -30,6 +32,7 @@ sealed interface HomePageItem {
         override val pageIndexInSection: Int,
         override val totalPagesInSection: Int
     ) : HomePageItem {
+        override val pageKey: String get() = "apps_$pageIndexInSection"
         override val sectionTitle: String = "常用软件"
     }
 }

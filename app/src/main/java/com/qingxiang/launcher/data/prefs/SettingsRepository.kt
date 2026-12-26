@@ -2,6 +2,7 @@ package com.qingxiang.launcher.data.prefs
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -22,7 +23,8 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 
 private val Context.qingxiangDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "qingxiang_settings"
+    name = "qingxiang_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
 sealed interface PinVerifyResult {

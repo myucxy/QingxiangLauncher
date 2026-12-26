@@ -8,10 +8,14 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -60,7 +65,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -82,7 +89,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.qingxiang.launcher.core.accessibility.WeChatCallUiState
 import com.qingxiang.launcher.core.tts.TtsManager
 import com.qingxiang.launcher.data.db.CallActionType
@@ -98,11 +109,14 @@ import com.qingxiang.launcher.ui.common.rememberGlobalClickThrottle
 import com.qingxiang.launcher.ui.theme.AlertRed
 import com.qingxiang.launcher.ui.theme.JadePrimary
 import com.qingxiang.launcher.ui.theme.PhoneBlue
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Calendar
 import java.util.Locale
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     settings: LauncherSettings,
@@ -116,11 +130,15 @@ fun HomeScreen(
     onRequestOpenAdmin: () -> Unit,
     onContactAction: (FamilyContactEntity, CallActionType) -> Unit,
     onLaunchApp: (WhitelistAppEntity) -> Unit,
+    onOpenDialer: () -> Unit,
+    onDialEmergency: (String) -> Unit,
     onCancelWeChatCall: () -> Unit,
     onDismissWeChatFailure: () -> Unit,
     onRelockMaintenanceNow: () -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val uiScope = rememberCoroutineScope()
     val clickThrottle = rememberGlobalClickThrottle(cooldownMs = 800L)
 
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -128,6 +146,17 @@ fun HomeScreen(
     var isCharging by remember { mutableStateOf(false) }
     var lowBatterySpoken by remember { mutableStateOf(false) }
     var networkLabel by remember { mutableStateOf(readNetworkLabel(context)) }
+
+    // Refresh wall clock immediately whenever Home resumes (prevents stale minute after Doze)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                nowMillis = System.currentTimeMillis()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Event-driven clock updates
     DisposableEffect(context) {
@@ -180,98 +209,120 @@ fun HomeScreen(
         onDispose { runCatching { context.unregisterReceiver(receiver) } }
     }
 
-    // Event-driven network monitor
+    // Event-driven network monitor (derives directly from capabilities with zero extra Binder IPC)
     DisposableEffect(context) {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                networkLabel = readNetworkLabel(context)
+                val next = readNetworkLabel(context)
+                if (next != networkLabel) networkLabel = next
             }
 
             override fun onLost(network: Network) {
-                networkLabel = readNetworkLabel(context)
+                val next = readNetworkLabel(context)
+                if (next != networkLabel) networkLabel = next
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                networkLabel = readNetworkLabel(context)
+                val next = networkLabelFromCapabilities(networkCapabilities)
+                if (next != networkLabel) networkLabel = next
             }
         }
         runCatching { cm?.registerDefaultNetworkCallback(callback) }
         onDispose { runCatching { cm?.unregisterNetworkCallback(callback) } }
     }
 
-    // Hidden guardian entry: 5 quick taps on the clock header within 2.5 seconds
+    // Hidden guardian entry: 5 quick taps on the clock header within 2.5 seconds.
+    // Debounces single-tap time speech by 260ms so rapid 5-tap admin entry never wastes neural TTS CPU.
     var secretTapCount by remember { mutableIntStateOf(0) }
-    var firstTapTimeMs by remember { mutableLongStateOf(0L) }
+    var firstTapElapsedMs by remember { mutableLongStateOf(0L) }
+    var pendingSpeakJob by remember { mutableStateOf<Job?>(null) }
     val handleClockTap = {
-        val tapNow = System.currentTimeMillis()
-        if (tapNow - firstTapTimeMs > 2_500L) {
-            firstTapTimeMs = tapNow
+        val tapNow = SystemClock.elapsedRealtime()
+        if (firstTapElapsedMs == 0L || (tapNow - firstTapElapsedMs) > 2_500L) {
+            firstTapElapsedMs = tapNow
             secretTapCount = 1
-            onTimeClicked()
+            pendingSpeakJob?.cancel()
+            pendingSpeakJob = uiScope.launch {
+                delay(260L)
+                if (secretTapCount == 1) {
+                    onTimeClicked()
+                }
+            }
         } else {
+            pendingSpeakJob?.cancel()
+            pendingSpeakJob = null
             secretTapCount++
             if (secretTapCount >= 5) {
                 secretTapCount = 0
-                firstTapTimeMs = 0L
+                firstTapElapsedMs = 0L
                 onRequestOpenAdmin()
             }
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        when (settings.homeScrollDirection) {
-            HomeScrollDirection.VERTICAL -> {
-                VerticalHomeLayout(
-                    settings = settings,
-                    contacts = contacts,
-                    pinnedApps = pinnedApps,
-                    appIcons = appIcons,
-                    nowMillis = nowMillis,
-                    batteryPct = batteryPct,
-                    isCharging = isCharging,
-                    networkLabel = networkLabel,
-                    maintenanceRemainingSec = maintenanceRemainingSec,
-                    clickThrottle = clickThrottle,
-                    onTapClockHeader = handleClockTap,
-                    onContactAction = onContactAction,
-                    onLaunchApp = onLaunchApp,
-                    onRelockMaintenanceNow = onRelockMaintenanceNow
-                )
+    // Disable Android 12+ stretch overscroll globally on HomeScreen:
+    // eliminates the Jetpack Compose AndroidEdgeEffectOverscrollEffect infinite 100-FPS / 40%-CPU
+    // jitter loop that swallows clicks inside HorizontalPager and LazyColumn.
+    CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            when (settings.homeScrollDirection) {
+                HomeScrollDirection.VERTICAL -> {
+                    VerticalHomeLayout(
+                        settings = settings,
+                        contacts = contacts,
+                        pinnedApps = pinnedApps,
+                        appIcons = appIcons,
+                        nowMillis = nowMillis,
+                        batteryPct = batteryPct,
+                        isCharging = isCharging,
+                        networkLabel = networkLabel,
+                        maintenanceRemainingSec = maintenanceRemainingSec,
+                        clickThrottle = clickThrottle,
+                        onTapClockHeader = handleClockTap,
+                        onContactAction = onContactAction,
+                        onLaunchApp = onLaunchApp,
+                        onOpenDialer = onOpenDialer,
+                        onDialEmergency = onDialEmergency,
+                        onRelockMaintenanceNow = onRelockMaintenanceNow
+                    )
+                }
+
+                HomeScrollDirection.HORIZONTAL -> {
+                    HorizontalPagedHomeLayout(
+                        settings = settings,
+                        contacts = contacts,
+                        pinnedApps = pinnedApps,
+                        appIcons = appIcons,
+                        nowMillis = nowMillis,
+                        batteryPct = batteryPct,
+                        isCharging = isCharging,
+                        networkLabel = networkLabel,
+                        maintenanceRemainingSec = maintenanceRemainingSec,
+                        clickThrottle = clickThrottle,
+                        onTapClockHeader = handleClockTap,
+                        onContactAction = onContactAction,
+                        onLaunchApp = onLaunchApp,
+                        onOpenDialer = onOpenDialer,
+                        onDialEmergency = onDialEmergency,
+                        onRelockMaintenanceNow = onRelockMaintenanceNow
+                    )
+                }
             }
 
-            HomeScrollDirection.HORIZONTAL -> {
-                HorizontalPagedHomeLayout(
-                    settings = settings,
-                    contacts = contacts,
-                    pinnedApps = pinnedApps,
-                    appIcons = appIcons,
-                    nowMillis = nowMillis,
-                    batteryPct = batteryPct,
-                    isCharging = isCharging,
-                    networkLabel = networkLabel,
-                    maintenanceRemainingSec = maintenanceRemainingSec,
-                    clickThrottle = clickThrottle,
-                    onTapClockHeader = handleClockTap,
-                    onContactAction = onContactAction,
-                    onLaunchApp = onLaunchApp,
-                    onRelockMaintenanceNow = onRelockMaintenanceNow
+            if (weChatCallState !is WeChatCallUiState.Idle) {
+                WeChatCallOverlay(
+                    state = weChatCallState,
+                    onCancel = onCancelWeChatCall,
+                    onDismissFailure = onDismissWeChatFailure
                 )
             }
-        }
-
-        if (weChatCallState !is WeChatCallUiState.Idle) {
-            WeChatCallOverlay(
-                state = weChatCallState,
-                onCancel = onCancelWeChatCall,
-                onDismissFailure = onDismissWeChatFailure
-            )
         }
     }
 }
@@ -291,8 +342,13 @@ private fun VerticalHomeLayout(
     onTapClockHeader: () -> Unit,
     onContactAction: (FamilyContactEntity, CallActionType) -> Unit,
     onLaunchApp: (WhitelistAppEntity) -> Unit,
+    onOpenDialer: () -> Unit,
+    onDialEmergency: (String) -> Unit,
     onRelockMaintenanceNow: () -> Unit
 ) {
+    val contactRows = remember(contacts) { contacts.chunked(2) }
+    val appRows = remember(pinnedApps) { pinnedApps.chunked(2) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -322,26 +378,28 @@ private fun VerticalHomeLayout(
             item(key = "all_empty") {
                 EmptyGuideCard(
                     title = "还没有配置桌面内容",
-                    subtitle = "请家人连续点击上方时间 5 次，进入子女管理后台添加亲友大头像或勾选常用软件。"
+                    subtitle = "请家人连续点击上方时间 5 次，进入子女管理后台添加亲友大头像或勾选常用软件。",
+                    onOpenDialer = onOpenDialer,
+                    onDialEmergency = onDialEmergency
                 )
             }
         } else {
             when (settings.homeSectionOrder) {
                 HomeSectionOrder.CONTACTS_FIRST -> {
-                    if (contacts.isNotEmpty()) {
-                        contactsSectionItems(contacts, settings.cardInteractionMode, clickThrottle, onContactAction)
+                    if (contactRows.isNotEmpty()) {
+                        contactsSectionItems(contactRows, settings.cardInteractionMode, clickThrottle, onContactAction)
                     }
-                    if (pinnedApps.isNotEmpty()) {
-                        appsSectionItems(pinnedApps, appIcons, clickThrottle, onLaunchApp)
+                    if (appRows.isNotEmpty()) {
+                        appsSectionItems(appRows, appIcons, clickThrottle, onLaunchApp)
                     }
                 }
 
                 HomeSectionOrder.APPS_FIRST -> {
-                    if (pinnedApps.isNotEmpty()) {
-                        appsSectionItems(pinnedApps, appIcons, clickThrottle, onLaunchApp)
+                    if (appRows.isNotEmpty()) {
+                        appsSectionItems(appRows, appIcons, clickThrottle, onLaunchApp)
                     }
-                    if (contacts.isNotEmpty()) {
-                        contactsSectionItems(contacts, settings.cardInteractionMode, clickThrottle, onContactAction)
+                    if (contactRows.isNotEmpty()) {
+                        contactsSectionItems(contactRows, settings.cardInteractionMode, clickThrottle, onContactAction)
                     }
                 }
             }
@@ -354,7 +412,7 @@ private fun VerticalHomeLayout(
 }
 
 private fun LazyListScope.contactsSectionItems(
-    contacts: List<FamilyContactEntity>,
+    contactRows: List<List<FamilyContactEntity>>,
     interactionMode: CardInteractionMode,
     throttle: GlobalClickThrottle,
     onAction: (FamilyContactEntity, CallActionType) -> Unit
@@ -367,7 +425,6 @@ private fun LazyListScope.contactsSectionItems(
             modifier = Modifier.padding(start = 4.dp, top = 2.dp)
         )
     }
-    val contactRows = contacts.chunked(2)
     items(
         count = contactRows.size,
         key = { rowIdx -> "contact_row_${contactRows[rowIdx].first().id}" }
@@ -392,7 +449,7 @@ private fun LazyListScope.contactsSectionItems(
 }
 
 private fun LazyListScope.appsSectionItems(
-    pinnedApps: List<WhitelistAppEntity>,
+    appRows: List<List<WhitelistAppEntity>>,
     appIcons: Map<String, ImageBitmap>,
     throttle: GlobalClickThrottle,
     onLaunchApp: (WhitelistAppEntity) -> Unit
@@ -405,7 +462,6 @@ private fun LazyListScope.appsSectionItems(
             modifier = Modifier.padding(start = 4.dp, top = 2.dp)
         )
     }
-    val appRows = pinnedApps.chunked(2)
     items(
         count = appRows.size,
         key = { rowIdx -> "app_row_${appRows[rowIdx].first().packageName}" }
@@ -444,6 +500,8 @@ private fun HorizontalPagedHomeLayout(
     onTapClockHeader: () -> Unit,
     onContactAction: (FamilyContactEntity, CallActionType) -> Unit,
     onLaunchApp: (WhitelistAppEntity) -> Unit,
+    onOpenDialer: () -> Unit,
+    onDialEmergency: (String) -> Unit,
     onRelockMaintenanceNow: () -> Unit
 ) {
     val pages = remember(contacts, pinnedApps, settings.homeSectionOrder) {
@@ -480,7 +538,9 @@ private fun HorizontalPagedHomeLayout(
         if (pages.isEmpty()) {
             EmptyGuideCard(
                 title = "还没有配置桌面内容",
-                subtitle = "请家人连续点击上方时间 5 次，进入子女管理后台添加亲友大头像或勾选常用软件。"
+                subtitle = "请家人连续点击上方时间 5 次，进入子女管理后台添加亲友大头像或勾选常用软件。",
+                onOpenDialer = onOpenDialer,
+                onDialEmergency = onDialEmergency
             )
             return
         }
@@ -550,12 +610,19 @@ private fun HorizontalPagedHomeLayout(
 
         HorizontalPager(
             state = pagerState,
+            userScrollEnabled = pages.size > 1,
+            beyondViewportPageCount = 0,
+            flingBehavior = PagerDefaults.flingBehavior(
+                state = pagerState,
+                snapPositionalThreshold = 0.35f
+            ),
+            key = { idx -> pages.getOrNull(idx)?.pageKey ?: "page_$idx" },
             pageSpacing = 14.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
         ) { pageIdx ->
-            val page = pages[pageIdx]
+            val page = pages.getOrNull(pageIdx) ?: return@HorizontalPager
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -564,7 +631,8 @@ private fun HorizontalPagedHomeLayout(
             ) {
                 when (page) {
                     is HomePageItem.ContactsPage -> {
-                        page.contacts.chunked(2).forEach { pair ->
+                        val rows = remember(page.contacts) { page.contacts.chunked(2) }
+                        rows.forEach { pair ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -584,7 +652,8 @@ private fun HorizontalPagedHomeLayout(
                     }
 
                     is HomePageItem.AppsPage -> {
-                        page.apps.chunked(2).forEach { pair ->
+                        val rows = remember(page.apps) { page.apps.chunked(2) }
+                        rows.forEach { pair ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -959,15 +1028,26 @@ fun ContactAvatarView(
     modifier: Modifier = Modifier,
     previewModel: Any? = null
 ) {
-    val resolvedModel: Any? = remember(previewModel, avatarPath) {
-        previewModel ?: avatarPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+    val context = LocalContext.current
+    var loadFailed by remember(previewModel, avatarPath) { mutableStateOf(false) }
+    val imageRequest: Any? = remember(context, previewModel, avatarPath) {
+        when {
+            previewModel != null -> previewModel
+            !avatarPath.isNullOrBlank() -> ImageRequest.Builder(context)
+                .data(File(avatarPath))
+                .size(384)
+                .crossfade(false)
+                .build()
+            else -> null
+        }
     }
-    if (resolvedModel != null) {
+    if (imageRequest != null && !loadFailed) {
         AsyncImage(
-            model = resolvedModel,
+            model = imageRequest,
             contentDescription = displayName,
             contentScale = ContentScale.Crop,
             filterQuality = FilterQuality.High,
+            onError = { loadFailed = true },
             modifier = modifier
         )
     } else {
@@ -1044,24 +1124,68 @@ private fun WhitelistAppTile(
 }
 
 @Composable
-private fun EmptyGuideCard(title: String, subtitle: String) {
+private fun EmptyGuideCard(
+    title: String,
+    subtitle: String,
+    onOpenDialer: () -> Unit,
+    onDialEmergency: (String) -> Unit
+) {
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(20.dp)) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Button(
+                onClick = onOpenDialer,
+                colors = ButtonDefaults.buttonColors(containerColor = PhoneBlue, contentColor = Color.White),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 64.dp)
+            ) {
+                Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(24.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("打开电话拨号", style = MaterialTheme.typography.titleLarge)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Button(
+                    onClick = { onDialEmergency("120") },
+                    colors = ButtonDefaults.buttonColors(containerColor = AlertRed, contentColor = Color.White),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 60.dp)
+                ) {
+                    Text("急救 120", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = { onDialEmergency("110") },
+                    colors = ButtonDefaults.buttonColors(containerColor = AlertRed, contentColor = Color.White),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 60.dp)
+                ) {
+                    Text("报警 110", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }
@@ -1072,11 +1196,31 @@ private fun WeChatCallOverlay(
     onCancel: () -> Unit,
     onDismissFailure: () -> Unit
 ) {
+    // UI-level safety watchdogs so an elderly user is never trapped on a stuck overlay
+    LaunchedEffect(state) {
+        when (state) {
+            is WeChatCallUiState.Failed -> {
+                delay(8_000L)
+                onDismissFailure()
+            }
+            is WeChatCallUiState.Dialing -> {
+                delay(25_000L)
+                onCancel()
+            }
+            WeChatCallUiState.Idle -> Unit
+        }
+    }
+
+    val blockerInteractionSource = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xDD000000))
-            .clickable(enabled = false) {},
+            .clickable(
+                interactionSource = blockerInteractionSource,
+                indication = null,
+                onClick = {}
+            ),
         contentAlignment = Alignment.Center
     ) {
         Card(
@@ -1154,16 +1298,20 @@ private fun WeChatCallOverlay(
     }
 }
 
+private fun networkLabelFromCapabilities(caps: NetworkCapabilities?): String {
+    if (caps == null) return "未联网"
+    return when {
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi 已连"
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动流量"
+        else -> "已联网"
+    }
+}
+
 private fun readNetworkLabel(context: Context): String {
     return runCatching {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return "网络未知"
         val network = cm.activeNetwork ?: return "未联网"
-        val caps = cm.getNetworkCapabilities(network) ?: return "未联网"
-        when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi 已连"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动流量"
-            else -> "已联网"
-        }
+        networkLabelFromCapabilities(cm.getNetworkCapabilities(network))
     }.getOrDefault("网络未知")
 }

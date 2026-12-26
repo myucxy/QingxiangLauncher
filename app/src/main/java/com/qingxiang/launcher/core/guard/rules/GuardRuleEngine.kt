@@ -58,13 +58,35 @@ class GuardRuleEngine(
     private var cachedParsedRules: List<CustomGuardRule> = emptyList()
 
     companion object {
-        /** Packages that must NEVER have ads/popups blindly closed to avoid disrupting calls or system UI. */
+        /** Packages that must NEVER be interfered with to protect calls, SOS, permissions, Recents, and system UI. */
         val NEVER_INTERFERE_PACKAGES: Set<String> = setOf(
             "com.android.systemui",
+            "com.android.launcher3",
+            "com.android.emergency",
+            "com.google.android.apps.safetyhub",
+            "com.android.permissioncontroller",
+            "com.google.android.permissioncontroller",
             "com.android.incallui",
             "com.android.server.telecom",
             "com.android.dialer",
             "com.google.android.dialer",
+            "com.oplus.dialer",
+            "com.coloros.dialer",
+            "com.oneplus.dialer",
+            "com.oplus.incallui",
+            "com.vivo.dialer",
+            "com.bbk.dialer",
+            "com.samsung.android.dialer",
+            "com.samsung.android.incallui",
+            "com.samsung.android.app.telephonyui",
+            "com.android.contacts",
+            "com.google.android.contacts",
+            "com.huawei.contacts",
+            "com.hihonor.contacts",
+            "com.android.mms",
+            "com.android.messaging",
+            "com.google.android.apps.messaging",
+            "com.android.deskclock",
             "com.android.phone"
         )
 
@@ -121,9 +143,10 @@ class GuardRuleEngine(
             "单次授权安装",
             "安装该应用",
             "Do you want to install",
+            "Install this app",
+            "Install app",
             "Install unknown apps",
-            "Allow from this source",
-            "Install"
+            "Allow from this source"
         )
 
         val CANCEL_BUTTON_TOKENS: List<String> = listOf(
@@ -221,13 +244,17 @@ class GuardRuleEngine(
             evaluateDownloadPopupBlock(screen)?.let { return it }
         }
 
-        // 3. Evaluate custom JSON rules configured by guardian
-        if (settings.customGuardRulesJson.isNotBlank()) {
+        // 3. Evaluate custom JSON rules configured by guardian (paused completely during maintenance mode)
+        if (!isMaintenanceMode && settings.customGuardRulesJson.isNotBlank()) {
             evaluateCustomRules(screen, settings.customGuardRulesJson, isMaintenanceMode)?.let { return it }
         }
 
-        // 4. Skip splash ads & explicit ad close buttons (never touch WeChat or vendor security centers)
-        if (settings.accessibilitySkipAds && pkg != "com.tencent.mm" && pkg !in SECURITY_CENTER_PACKAGES) {
+        // 4. Skip splash ads & explicit ad close buttons (never touch WeChat, Settings, or vendor security centers)
+        if (settings.accessibilitySkipAds &&
+            pkg != "com.tencent.mm" &&
+            pkg != "com.android.settings" &&
+            pkg !in SECURITY_CENTER_PACKAGES
+        ) {
             evaluateAdSkip(screen)?.let { return it }
         }
 
@@ -236,7 +263,11 @@ class GuardRuleEngine(
 
     private fun evaluateInstallerBlock(screen: UiScreenSnapshot): GuardDecision? {
         val pkg = screen.packageName
+        // Never disrupt WeChat chats or calls when a message mentions "安装" or "install"
+        if (pkg == "com.tencent.mm") return null
+
         val isStrictInstaller = pkg in STRICT_INSTALLER_PACKAGES
+        val isSecurityCenter = pkg in SECURITY_CENTER_PACKAGES
         val hasInstallSignal = screen.nodes.any { node ->
             val t = node.text.trim()
             val d = node.contentDescription.trim()
@@ -244,11 +275,15 @@ class GuardRuleEngine(
             val shortText = if (t.length <= 36) t else ""
             val shortDesc = if (d.length <= 36) d else ""
             val combined = "$shortText $shortDesc"
-            combined.isNotBlank() && INSTALL_CONFIRM_SIGNALS.any { combined.contains(it, ignoreCase = true) }
+            val matchedPhrase = combined.isNotBlank() &&
+                INSTALL_CONFIRM_SIGNALS.any { combined.contains(it, ignoreCase = true) }
+            val matchedExactInstallBtn = (isStrictInstaller || isSecurityCenter) &&
+                (t.equals("Install", ignoreCase = true) || d.equals("Install", ignoreCase = true))
+            matchedPhrase || matchedExactInstallBtn
         }
 
         // Security centers (OPPO/Xiaomi/vivo permission UIs) ONLY trigger when explicit install confirmation appears
-        if (pkg in SECURITY_CENTER_PACKAGES && !hasInstallSignal) {
+        if (isSecurityCenter && !hasInstallSignal) {
             return null
         }
 
@@ -276,7 +311,10 @@ class GuardRuleEngine(
      * when reading legitimate news/WeChat articles that merely mention words like "立即下载".
      */
     private fun evaluateDownloadPopupBlock(screen: UiScreenSnapshot): GuardDecision? {
-        if (screen.packageName in SECURITY_CENTER_PACKAGES) return null
+        if (screen.packageName in SECURITY_CENTER_PACKAGES ||
+            screen.packageName == "com.tencent.mm" ||
+            screen.packageName == "com.android.settings"
+        ) return null
 
         val hasDeceptiveButtonOrDialog = screen.nodes.any { node ->
             val t = node.text.trim()
