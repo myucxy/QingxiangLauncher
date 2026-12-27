@@ -22,6 +22,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Calendar
 import java.util.Locale
@@ -78,6 +79,13 @@ class TtsManager(private val context: Context) {
     @Volatile
     private var lastAppliedIncomingMode: Boolean? = null
 
+    /** Guards ONLY the `tts` reference swap; never held while the platform OnInitListener runs. */
+    private val initLock = Any()
+    private val focusLock = Any()
+    private val engineGen = AtomicLong(0L)
+    @Volatile
+    private var lastInitFailedElapsedMs: Long = 0L
+
     fun initializeAsync() {
         scope.launch {
             initializeEngine()
@@ -88,76 +96,104 @@ class TtsManager(private val context: Context) {
         return runCatching { tts?.defaultEngine.orEmpty().trim() }.getOrDefault("")
     }
 
-    @Synchronized
+    /** Public explicit reinit (guardian action): stops speech, then rebuilds the engine. */
     fun reinitializeEngine(): CompletableDeferred<Boolean> {
         stopAllInternalLocked()
-        val oldSignal = readySignal
-        if (!oldSignal.isCompleted) {
-            oldSignal.complete(false)
+        return recreateEngineOnly()
+    }
+
+    /**
+     * Rebuilds ONLY the TextToSpeech binding. Does NOT cancel repeatJob, clear utterance waiters or
+     * abandon AudioFocus, so LMK recovery can happen in the middle of an incoming-call announcement.
+     */
+    private fun recreateEngineOnly(): CompletableDeferred<Boolean> {
+        val oldTts: TextToSpeech?
+        val oldSignal: CompletableDeferred<Boolean>
+        synchronized(initLock) {
+            engineGen.incrementAndGet()
+            oldTts = tts
+            oldSignal = readySignal
+            tts = null
+            lastAppliedSpeechRate = Float.NaN
+            lastAppliedIncomingMode = null
         }
-        val oldTts = tts
-        tts = null
-        lastAppliedSpeechRate = Float.NaN
-        lastAppliedIncomingMode = null
+        if (!oldSignal.isCompleted) oldSignal.complete(false)
+        // Binder calls strictly OUTSIDE any lock (avoids AB-BA with TextToSpeech.mStartLock)
+        runCatching { oldTts?.stop() }
         runCatching { oldTts?.shutdown() }
         return initializeEngine()
     }
 
-    suspend fun reinitializeAndAwaitReady(timeoutMs: Long = 5_000L): Boolean {
-        val signal = reinitializeEngine()
+    private suspend fun recreateEngineAndAwait(timeoutMs: Long): Boolean {
+        val signal = recreateEngineOnly()
         return withTimeoutOrNull(timeoutMs) { signal.await() } == true
     }
 
-    @Synchronized
-    fun initializeEngine(): CompletableDeferred<Boolean> {
-        if (tts != null) return readySignal
-        val localSignal = CompletableDeferred<Boolean>()
-        readySignal = localSignal
-        _engineStatus.value = TtsEngineStatus.INITIALIZING
-
-        val createdRef = AtomicReference<TextToSpeech?>(null)
-        val created = TextToSpeech(context.applicationContext) { status ->
-            val engine = createdRef.get()
-            synchronized(this@TtsManager) {
-                // Ignore stale callbacks from an older shutdown engine instance
-                if (engine == null || tts !== engine) {
-                    localSignal.complete(false)
-                    return@TextToSpeech
-                }
-                if (status == TextToSpeech.SUCCESS) {
-                    val langResult = engine.setLanguage(Locale.SIMPLIFIED_CHINESE)
-                    val ok = if (langResult == TextToSpeech.LANG_MISSING_DATA ||
-                        langResult == TextToSpeech.LANG_NOT_SUPPORTED
-                    ) {
-                        val fallback = engine.setLanguage(Locale.CHINA)
-                        fallback != TextToSpeech.LANG_MISSING_DATA &&
-                            fallback != TextToSpeech.LANG_NOT_SUPPORTED
-                    } else {
-                        true
-                    }
-
-                    if (ok) {
-                        configureListener(engine)
-                        lastAppliedSpeechRate = Float.NaN
-                        lastAppliedIncomingMode = null
-                        _engineStatus.value = TtsEngineStatus.READY
-                        localSignal.complete(true)
-                    } else {
-                        _engineStatus.value = TtsEngineStatus.CHINESE_MISSING
-                        localSignal.complete(false)
-                    }
-                } else {
-                    // Reset tts = null so subsequent calls can retry initialization
-                    runCatching { engine.shutdown() }
-                    tts = null
-                    _engineStatus.value = TtsEngineStatus.UNAVAILABLE
-                    localSignal.complete(false)
-                }
-            }
+    suspend fun reinitializeAndAwaitReady(timeoutMs: Long = 5_000L): Boolean {
+        return withContext(ttsDispatcher) {
+            stopAllInternalLocked()
+            recreateEngineAndAwait(timeoutMs)
         }
-        createdRef.set(created)
-        tts = created
-        return localSignal
+    }
+
+    fun initializeEngine(): CompletableDeferred<Boolean> {
+        synchronized(initLock) {
+            if (tts != null) return readySignal
+            val localSignal = CompletableDeferred<Boolean>()
+            readySignal = localSignal
+            _engineStatus.value = TtsEngineStatus.INITIALIZING
+            val gen = engineGen.incrementAndGet()
+
+            // The platform listener only hops to our serial dispatcher: it never takes our locks,
+            // so a synchronous onInit(ERROR) inside the constructor or a fast binder callback is safe.
+            val created = TextToSpeech(context.applicationContext) { status ->
+                scope.launch { onEngineInit(gen, status, localSignal) }
+            }
+            tts = created
+            return localSignal
+        }
+    }
+
+    private fun onEngineInit(gen: Long, status: Int, signal: CompletableDeferred<Boolean>) {
+        val engine = synchronized(initLock) {
+            if (engineGen.get() != gen) null else tts
+        }
+        if (engine == null) {
+            signal.complete(false)
+            return
+        }
+        if (status == TextToSpeech.SUCCESS) {
+            val langResult = runCatching { engine.setLanguage(Locale.SIMPLIFIED_CHINESE) }
+                .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            val ok = if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                langResult == TextToSpeech.LANG_NOT_SUPPORTED
+            ) {
+                val fallback = runCatching { engine.setLanguage(Locale.CHINA) }
+                    .getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+                fallback != TextToSpeech.LANG_MISSING_DATA &&
+                    fallback != TextToSpeech.LANG_NOT_SUPPORTED
+            } else {
+                true
+            }
+            if (ok) {
+                configureListener(engine)
+                lastAppliedSpeechRate = Float.NaN
+                lastAppliedIncomingMode = null
+                _engineStatus.value = TtsEngineStatus.READY
+                signal.complete(true)
+            } else {
+                _engineStatus.value = TtsEngineStatus.CHINESE_MISSING
+                signal.complete(false)
+            }
+        } else {
+            synchronized(initLock) {
+                if (engineGen.get() == gen && tts === engine) tts = null
+            }
+            runCatching { engine.shutdown() }
+            lastInitFailedElapsedMs = android.os.SystemClock.elapsedRealtime()
+            _engineStatus.value = TtsEngineStatus.UNAVAILABLE
+            signal.complete(false)
+        }
     }
 
     private fun configureListener(engine: TextToSpeech) {
@@ -195,6 +231,12 @@ class TtsManager(private val context: Context) {
 
     private suspend fun awaitEngineReady(timeoutMs: Long = 3_500L): Boolean {
         if (_engineStatus.value == TtsEngineStatus.READY && tts != null) return true
+        // No TTS engine installed: do not re-bind on every speak attempt (30s cool-down)
+        if (_engineStatus.value == TtsEngineStatus.UNAVAILABLE && tts == null &&
+            android.os.SystemClock.elapsedRealtime() - lastInitFailedElapsedMs < 30_000L
+        ) {
+            return false
+        }
         val sig = initializeEngine()
         return withTimeoutOrNull(timeoutMs) { sig.await() } == true
     }
@@ -300,7 +342,8 @@ class TtsManager(private val context: Context) {
                             delay(pauseAfterUtteranceMs)
                         }
                     } finally {
-                        abandonAudioFocus()
+                        // Never steal AudioFocus from a newer utterance/generation
+                        if (speakGeneration.get() == gen) abandonAudioFocus()
                     }
                 }
             }
@@ -347,7 +390,7 @@ class TtsManager(private val context: Context) {
         }
 
         // External TTS service (e.g., Sherpa-ONNX) may have been killed by Android LMK: auto-recover once
-        val recovered = reinitializeAndAwaitReady(timeoutMs = 6_000L)
+        val recovered = recreateEngineAndAwait(timeoutMs = 6_000L)
         val freshEngine = tts
         if (recovered && freshEngine != null && trySpeak(freshEngine) == TextToSpeech.SUCCESS) {
             return true
@@ -370,7 +413,7 @@ class TtsManager(private val context: Context) {
     }
 
     fun stopAll() {
-        speakGeneration.incrementAndGet()
+        val stopGen = speakGeneration.incrementAndGet()
         speakJob?.cancel()
         speakJob = null
         repeatJob?.cancel()
@@ -381,6 +424,8 @@ class TtsManager(private val context: Context) {
         utteranceWaiters.clear()
         // Dispatch Binder stop() off Main thread so call-answer UI never stalls
         scope.launch {
+            // A newer announcement started after this stop request: do not kill it
+            if (speakGeneration.get() != stopGen) return@launch
             stopAllInternalLocked()
         }
     }
@@ -433,20 +478,22 @@ class TtsManager(private val context: Context) {
         runCatching { audioManager.requestAudioFocus(req) }
     }
 
-    @Synchronized
     private fun abandonAudioFocus() {
-        focusRequest?.let { req ->
-            runCatching { audioManager.abandonAudioFocusRequest(req) }
-        }
-        focusRequest = null
+        val req = synchronized(focusLock) {
+            focusRequest.also { focusRequest = null }
+        } ?: return
+        runCatching { audioManager.abandonAudioFocusRequest(req) }
     }
 
     fun shutdown() {
         stopAll()
-        synchronized(this) {
-            runCatching { tts?.shutdown() }
+        val old: TextToSpeech?
+        synchronized(initLock) {
+            engineGen.incrementAndGet()
+            old = tts
             tts = null
         }
+        runCatching { old?.shutdown() }
     }
 
     companion object {

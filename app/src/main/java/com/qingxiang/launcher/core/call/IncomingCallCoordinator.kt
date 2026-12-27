@@ -40,6 +40,8 @@ class IncomingCallCoordinator(
     private var activeWeChatNotificationSetAtMs: Long = 0L
     @Volatile
     private var lastWeChatAnnounceEpochMs: Long = 0L
+    @Volatile
+    private var weChatFallbackActive: Boolean = false
 
     fun onPhoneRinging(incomingNumber: String?) {
         scope.launch {
@@ -137,16 +139,21 @@ class IncomingCallCoordinator(
         if (activeWeChatNotificationKey != null || (now - lastWeChatAnnounceEpochMs) < 12_000L) {
             return
         }
+        // One announcement session per visible incoming screen: never restart mid-sentence while ringing
+        if (weChatFallbackActive) return
+        weChatFallbackActive = true
         triggerWeChatAnnouncement(candidateTitle, combinedText, fromNotificationListener = false)
     }
 
     fun onWeChatIncomingScreenDismissed() {
+        weChatFallbackActive = false
         if (activeWeChatNotificationKey == null) {
             stopWeChatAnnouncement()
         }
     }
 
     fun stopWeChatAnnouncement() {
+        weChatFallbackActive = false
         weChatSessionGen.incrementAndGet()
         weChatLookupJob?.cancel()
         weChatLookupJob = null

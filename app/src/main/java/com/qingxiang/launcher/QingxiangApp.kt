@@ -9,6 +9,7 @@ import android.net.NetworkRequest
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.telephony.SubscriptionManager
 import com.qingxiang.launcher.core.call.IncomingCallCoordinator
 import com.qingxiang.launcher.core.call.PhoneDialer
@@ -30,13 +31,19 @@ import com.qingxiang.launcher.data.prefs.LauncherSettings
 import com.qingxiang.launcher.data.prefs.SettingsRepository
 import com.qingxiang.launcher.data.repo.InstalledAppScanner
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 class QingxiangApp : Application() {
 
-    internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val appScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO +
+            CoroutineExceptionHandler { _, t -> Log.e("QingxiangApp", "Uncaught background error", t) }
+    )
+    private val backgroundInitStarted = AtomicBoolean(false)
 
     lateinit var database: QingxiangDatabase
         private set
@@ -100,6 +107,17 @@ class QingxiangApp : Application() {
         manualUpdateManager = ManualUpdateManager(this)
         weChatDirectIntentHelper = WeChatDirectIntentHelper(this)
 
+        // In crash-loop EMERGENCY mode skip all Room/DataStore/WorkManager/TTS startup so the native
+        // emergency screen can never be killed by a corrupted store; recovery button calls this explicitly.
+        if (CrashLoopBreaker.currentLevel(this) != CrashRecoveryLevel.EMERGENCY_NATIVE_MODE) {
+            ensureBackgroundInitialized()
+        }
+    }
+
+    /** Idempotent: starts settings cache, TTS, guard reconcile, WorkManager and SIM/cellular observers. */
+    fun ensureBackgroundInitialized() {
+        if (!backgroundInitStarted.compareAndSet(false, true)) return
+
         appScope.launch {
             settingsRepository.settingsFlow.collect { latest ->
                 val isFirstEmission = !cachedSettingsLoaded
@@ -107,6 +125,21 @@ class QingxiangApp : Application() {
                 cachedSettingsLoaded = true
                 if (isFirstEmission) {
                     runColdStartSafetySelfHeal(latest)
+                }
+            }
+        }
+
+        // No voice engine -> voice master switch defaults OFF; engine becomes ready -> turned ON again
+        // (only if the guardian never changed it manually).
+        appScope.launch {
+            ttsManager.engineStatus.collect { st ->
+                when (st) {
+                    com.qingxiang.launcher.core.tts.TtsEngineStatus.READY ->
+                        settingsRepository.syncTtsMasterWithEngine(engineReady = true)
+                    com.qingxiang.launcher.core.tts.TtsEngineStatus.UNAVAILABLE,
+                    com.qingxiang.launcher.core.tts.TtsEngineStatus.CHINESE_MISSING ->
+                        settingsRepository.syncTtsMasterWithEngine(engineReady = false)
+                    com.qingxiang.launcher.core.tts.TtsEngineStatus.INITIALIZING -> Unit
                 }
             }
         }
@@ -128,7 +161,7 @@ class QingxiangApp : Application() {
      * 2. If 2 rapid startup crashes occurred, fall back to safe vertical layout automatically.
      */
     private suspend fun runColdStartSafetySelfHeal(latest: LauncherSettings) {
-        if (!latest.isSetupCompleted) {
+        if (!latest.isSetupCompleted && !latest.hasPinConfigured) {
             val hasPersistedContent = runCatching {
                 database.familyContactDao().getAll().isNotEmpty() ||
                     database.whitelistAppDao().getAll().isNotEmpty()

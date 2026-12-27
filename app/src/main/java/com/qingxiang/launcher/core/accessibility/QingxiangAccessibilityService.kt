@@ -566,7 +566,7 @@ class QingxiangAccessibilityService : AccessibilityService() {
         )
 
         // Deterministic watchdog: ticks every 0.7s so settle window, retry, visual fallback, and timeout work even with 0 UI events
-        callWatchdogJob = mainScope.launch {
+        callWatchdogJob = evalScope.launch {
             while (isActive && isWeChatAutomationRunning()) {
                 delay(700L)
                 if (!isWeChatAutomationRunning()) break

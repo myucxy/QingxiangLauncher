@@ -421,6 +421,7 @@ class MainActivity : ComponentActivity() {
         addEmergencyButton("尝试恢复清享桌面", "#0F766E") {
             CrashLoopBreaker.markHealthyBoot(this)
             isInNativeEmergencyMode = false
+            (application as? QingxiangApp)?.ensureBackgroundInitialized()
             recreate()
         }
         addEmergencyButton("切换系统默认桌面", "#4B5563") {
@@ -433,6 +434,19 @@ class MainActivity : ComponentActivity() {
         }
 
         scroll.addView(container)
+        scroll.clipToPadding = false
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(scroll) { v, insets ->
+            val bars = insets.getInsets(
+                androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                    androidx.core.view.WindowInsetsCompat.Type.displayCutout()
+            )
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+        // Back must not drop the elder out of the emergency screen
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() = Unit
+        })
         setContentView(scroll)
     }
 
@@ -456,9 +470,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (isInNativeEmergencyMode) return
         // Auto-lock AdminScreen if guardian left the app for > 2 minutes (e.g., returned from settings long ago)
+        val stoppedAt = backgroundedAtElapsedMs
+        backgroundedAtElapsedMs = 0L
         if (currentScreenState.value == AppScreen.ADMIN &&
-            backgroundedAtElapsedMs > 0L &&
-            (SystemClock.elapsedRealtime() - backgroundedAtElapsedMs) > 120_000L
+            stoppedAt > 0L &&
+            (SystemClock.elapsedRealtime() - stoppedAt) > 120_000L
         ) {
             currentScreenState.value = AppScreen.HOME
             showPinDialogState.value = false

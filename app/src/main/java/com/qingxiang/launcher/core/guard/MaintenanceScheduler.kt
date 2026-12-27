@@ -3,6 +3,7 @@ package com.qingxiang.launcher.core.guard
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.telephony.CarrierConfigManager
 import androidx.work.CoroutineWorker
 import androidx.work.Data
@@ -53,11 +54,22 @@ class MaintenanceRelockWorker(
             WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_WORK_NAME)
         }
 
+        /**
+         * Expedited work on API 29-30 requires a foreground service (getForegroundInfo) which this worker does not
+         * provide; only API 31+ uses native expedited JobScheduler jobs. Older phones run it as a normal job.
+         */
+        private fun <B : androidx.work.WorkRequest.Builder<B, *>> B.expeditedOnS(): B {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            }
+            return this
+        }
+
         /** Enqueues immediate background reconciliation so BroadcastReceiver never hits the 10s goAsync ANR limit. */
         fun enqueueImmediateReconcile(context: Context) {
             val request = OneTimeWorkRequestBuilder<MaintenanceRelockWorker>()
                 .setInputData(Data.Builder().putString(KEY_ACTION, ACTION_RECONCILE).build())
-                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .expeditedOnS()
                 .build()
             WorkManager.getInstance(context.applicationContext)
                 .enqueueUniqueWork(UNIQUE_BOOT_WORK_NAME, ExistingWorkPolicy.REPLACE, request)
@@ -67,7 +79,7 @@ class MaintenanceRelockWorker(
         fun enqueueImmediateSimGuard(context: Context) {
             val request = OneTimeWorkRequestBuilder<MaintenanceRelockWorker>()
                 .setInputData(Data.Builder().putString(KEY_ACTION, ACTION_SIM_GUARD).build())
-                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .expeditedOnS()
                 .build()
             WorkManager.getInstance(context.applicationContext)
                 .enqueueUniqueWork(UNIQUE_SIM_WORK_NAME, ExistingWorkPolicy.REPLACE, request)

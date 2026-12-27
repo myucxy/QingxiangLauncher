@@ -80,6 +80,7 @@ class SettingsRepository(private val context: Context) {
         val GUARD_ROOT_AUTO_HEAL = booleanPreferencesKey("guard_root_auto_heal")
         val GUARD_KEEP_MOBILE_DATA_OFF = booleanPreferencesKey("guard_keep_mobile_data_off")
         val GUARD_LUNARIS_BACKUP_JSON = stringPreferencesKey("guard_lunaris_backup_json")
+        val TTS_MASTER_AUTO_OFF = booleanPreferencesKey("tts_master_auto_off")
     }
 
     val settingsFlow: Flow<LauncherSettings> = context.qingxiangDataStore.data
@@ -195,6 +196,29 @@ class SettingsRepository(private val context: Context) {
             val current = readTtsSettings(prefs)
             val updated = transform(current)
             writeTtsSettings(prefs, updated)
+            // Guardian touched the master switch manually: stop auto-managing it
+            if (updated.masterEnabled != current.masterEnabled) {
+                prefs[Keys.TTS_MASTER_AUTO_OFF] = false
+            }
+        }
+    }
+
+    /**
+     * No usable Chinese voice engine -> master switch defaults OFF (only if never set by the guardian);
+     * engine becomes ready later -> turned ON again if (and only if) it was auto-disabled by us.
+     */
+    suspend fun syncTtsMasterWithEngine(engineReady: Boolean) {
+        context.qingxiangDataStore.edit { prefs ->
+            val autoOff = prefs[Keys.TTS_MASTER_AUTO_OFF] ?: false
+            if (!engineReady) {
+                if (prefs[Keys.TTS_MASTER] == null) {
+                    prefs[Keys.TTS_MASTER] = false
+                    prefs[Keys.TTS_MASTER_AUTO_OFF] = true
+                }
+            } else if (autoOff) {
+                prefs[Keys.TTS_MASTER] = true
+                prefs[Keys.TTS_MASTER_AUTO_OFF] = false
+            }
         }
     }
 

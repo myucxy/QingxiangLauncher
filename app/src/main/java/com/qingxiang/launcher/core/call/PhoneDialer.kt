@@ -34,7 +34,7 @@ class PhoneDialer(private val context: Context) {
         ) == PackageManager.PERMISSION_GRANTED
 
         if (hasCallPermission) {
-            val directIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$sanitized")).apply {
+            val directIntent = Intent(Intent.ACTION_CALL, Uri.fromParts("tel", sanitized, null)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             if (runCatching { context.startActivity(directIntent); true }.getOrDefault(false)) {
@@ -43,7 +43,7 @@ class PhoneDialer(private val context: Context) {
         }
 
         // Fail-safe fallback to ACTION_DIAL so calls NEVER silently fail on OEM restrictions
-        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$sanitized")).apply {
+        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", sanitized, null)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return runCatching {
